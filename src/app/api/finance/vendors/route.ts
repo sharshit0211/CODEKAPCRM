@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read'),
+    'Forbidden: Finance or Super Admin access required to view vendors.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const vendors = await prisma.vendor.findMany({
@@ -18,11 +26,17 @@ export async function GET() {
     });
   } catch (error: any) {
     console.error('[Vendors GET Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to load vendors.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required to create vendors.'
+  );
+  if (auth.response) return auth.response;
   try {
     await ensureSeedData();
     const body = await req.json();

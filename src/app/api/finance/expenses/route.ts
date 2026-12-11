@@ -1,63 +1,40 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read'),
+    'Forbidden: Finance or Super Admin access required to view expenses.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const expenses = await prisma.expense.findMany({
       orderBy: { createdAt: 'desc' },
     });
 
-    if (expenses.length === 0) {
-      return NextResponse.json([
-        {
-          id: 'exp_01',
-          date: '2026-08-01',
-          category: 'HOSTING',
-          vendor: 'Vercel Pro & AWS Cloud',
-          amount: 14500,
-          gstAmount: 2610,
-          paymentMethod: 'Corporate Credit Card',
-          description: 'Monthly production hosting, serverless edge compute & database backups.',
-          department: 'Development',
-        },
-        {
-          id: 'exp_02',
-          date: '2026-08-05',
-          category: 'SOFTWARE',
-          vendor: 'OpenAI & Google AI API Credits',
-          amount: 28000,
-          gstAmount: 5040,
-          paymentMethod: 'Corporate Credit Card',
-          description: 'API tokens for creative studio banner generations and proposal intelligence.',
-          department: 'Digital Marketing',
-        },
-        {
-          id: 'exp_03',
-          date: '2026-08-15',
-          category: 'OFFICE',
-          vendor: 'WeWork Office Space & Internet',
-          amount: 65000,
-          gstAmount: 11700,
-          paymentMethod: 'Bank Transfer (NEFT)',
-          description: 'Office rent, high-speed leased line fiber internet & utilities for August.',
-          department: 'Administration',
-        },
-      ]);
-    }
-
     return NextResponse.json(expenses);
   } catch (error: any) {
     console.error('[Expenses GET Error]:', error);
-    return NextResponse.json([]);
+    return NextResponse.json({ error: 'Failed to load expenses.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required to record expenses.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
@@ -71,26 +48,28 @@ export async function POST(req: Request) {
       department = 'Management',
     } = body;
 
-    if (!vendor || !amount) {
-      return NextResponse.json({ error: 'Vendor and amount are required.' }, { status: 400 });
+    if (!vendor || !String(vendor).trim() || Number(amount) <= 0) {
+      return NextResponse.json({ error: 'Valid vendor and positive amount are required.' }, { status: 400 });
     }
 
     const exp = await prisma.expense.create({
       data: {
         date: new Date().toISOString().split('T')[0],
-        category,
-        vendor: vendor.trim(),
-        amount: Number(amount) || 0,
-        gstAmount: Number(gstAmount) || 0,
-        paymentMethod,
-        description: description?.trim() || '',
-        department,
+        category: String(category).toUpperCase(),
+        vendor: String(vendor).trim(),
+        amount: Number(amount),
+        gstAmount: Math.max(0, Number(gstAmount) || 0),
+        paymentMethod: String(paymentMethod),
+        description: description ? String(description).trim() : '',
+        department: String(department),
+        createdById: auth.user.uid,
+        createdByName: auth.user.name,
       },
     });
 
-    return NextResponse.json(exp);
+    return NextResponse.json(exp, { status: 201 });
   } catch (error: any) {
     console.error('[Expenses POST Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create expense.' }, { status: 500 });
   }
 }

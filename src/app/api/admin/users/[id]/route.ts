@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { verifyAdminAuth } from '@/lib/auth/server-auth';
 import { prisma } from '@/lib/prisma';
 import {
   getUserProfile,
@@ -10,13 +9,23 @@ import {
 } from '@/lib/firebase/firestore-service';
 import { UserRole, UserStatus } from '@/lib/types';
 import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
+import {
+  canAccessDepartment,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+  requirePermission,
+} from '@/lib/auth/rbac';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const authResult = await verifyAdminAuth(req);
-    if (!authResult.authenticated || !authResult.user) {
-      return NextResponse.json({ error: authResult.error }, { status: authResult.statusCode || 403 });
-    }
+    const authResult = await requirePermission(
+      req,
+      (u) => isSuperAdmin(u) || isDepartmentAdmin(u),
+      'Forbidden: Admin or Department Admin access required.'
+    );
+    if (authResult.response) return authResult.response;
+    const caller = authResult.user;
 
     const { id: targetUid } = await params;
     const body = await req.json();
@@ -40,9 +49,22 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const targetUserId = targetUser.id || targetUser.uid;
     const targetUserEmail = targetUser.email;
     const currentRole = targetUser.role;
+    const targetDept = targetUser.department || 'Development';
+
+    if (!isSuperAdmin(caller)) {
+      if (String(currentRole).toUpperCase() === 'ADMIN') {
+        return forbiddenResponse('Forbidden: Department Admin cannot modify Super Admin accounts.');
+      }
+      if (!canAccessDepartment(caller, targetDept)) {
+        return forbiddenResponse('Forbidden: Cannot manage users outside your department.');
+      }
+      if (role && String(role).toUpperCase() === 'ADMIN') {
+        return forbiddenResponse('Forbidden: Only Super Admin can promote users to ADMIN.');
+      }
+    }
 
     // Prevent self-demotion or self-suspension
-    if (targetUserId === authResult.user.uid || targetUserEmail === authResult.user.email) {
+    if (targetUserId === caller.uid || targetUserEmail === caller.email) {
       if (role && role !== 'ADMIN') {
         return NextResponse.json({ error: 'Security Protection: You cannot demote your own ADMIN role.' }, { status: 400 });
       }
@@ -129,10 +151,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const authResult = await verifyAdminAuth(req);
-    if (!authResult.authenticated || !authResult.user) {
-      return NextResponse.json({ error: authResult.error }, { status: authResult.statusCode || 403 });
-    }
+    const authResult = await requirePermission(
+      req,
+      isSuperAdmin,
+      'Forbidden: Only Super Admin can delete user accounts.'
+    );
+    if (authResult.response) return authResult.response;
 
     const { id: targetUid } = await params;
 

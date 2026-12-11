@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
 import { numberToIndianWords } from '@/lib/invoice-utils';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+const VALID_PO_STATUSES = new Set(['DRAFT', 'ISSUED', 'APPROVED', 'CANCELLED']);
+const VALID_GST_RATES = new Set([0, 5, 12, 18, 28]);
 
 const DEFAULT_PO_TERMS = `1. Payment Terms: Net 15 Days from the date of invoice.
 2. Delivery Timeline: As per agreed schedule mentioned above.
@@ -13,7 +17,39 @@ const DEFAULT_PO_TERMS = `1. Payment Terms: Net 15 Days from the date of invoice
 5. Warranty: As per vendor terms and conditions.
 6. Validity: This PO is valid for 30 days from the date of issue.`;
 
+async function computeNextPONumber(year: number): Promise<string> {
+  const allPOs = await prisma.purchaseOrder.findMany({
+    select: { poNumber: true },
+  });
+
+  let maxNum = 0;
+  const regex = new RegExp(`CK-PO-${year}-(\\d+)`, 'i');
+
+  for (const po of allPOs) {
+    const match = po.poNumber.match(regex);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (num > maxNum) maxNum = num;
+    } else {
+      const generalMatch = po.poNumber.match(/CK-PO-\d{4}-(\d+)/i);
+      if (generalMatch) {
+        const num = parseInt(generalMatch[1], 10);
+        if (num > maxNum) maxNum = num;
+      }
+    }
+  }
+
+  return `CK-PO-${year}-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
 export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read'),
+    'Forbidden: Finance or Super Admin access required to view Purchase Orders.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
 
@@ -21,35 +57,12 @@ export async function GET(req: Request) {
     const currentYear = new Date().getFullYear();
 
     if (searchParams.get('nextNumber') === 'true') {
-      const allPOs = await prisma.purchaseOrder.findMany({
-        select: { poNumber: true },
-      });
-
-      let maxNum = 0;
-      const regex = new RegExp(`CK-PO-${currentYear}-(\\d+)`, 'i');
-
-      for (const po of allPOs) {
-        const match = po.poNumber.match(regex);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          if (num > maxNum) maxNum = num;
-        } else {
-          // General match for any CK-PO-YYYY-XXX
-          const generalMatch = po.poNumber.match(/CK-PO-\d{4}-(\\d+)/i);
-          if (generalMatch) {
-            const num = parseInt(generalMatch[1], 10);
-            if (num > maxNum) maxNum = num;
-          }
-        }
-      }
-
-      const nextSequence = String(maxNum + 1).padStart(3, '0');
-      const nextPONumber = `CK-PO-${currentYear}-${nextSequence}`;
-
+      const nextPONumber = await computeNextPONumber(currentYear);
+      const seqMatch = nextPONumber.match(/(\d+)$/);
       return NextResponse.json({
         nextPONumber,
         year: currentYear,
-        sequence: maxNum + 1,
+        sequence: seqMatch ? parseInt(seqMatch[1], 10) : 1,
       });
     }
 
@@ -64,11 +77,18 @@ export async function GET(req: Request) {
     });
   } catch (error: any) {
     console.error('[Purchase Orders GET Error]:', error);
-    return NextResponse.json([], { status: 200 });
+    return NextResponse.json({ error: 'Failed to load purchase orders.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required to create Purchase Orders.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
@@ -85,7 +105,6 @@ export async function POST(req: Request) {
       remarks = '',
       status = 'DRAFT',
 
-      // Vendor details
       vendorId = null,
       vendorName,
       vendorAddress = '',
@@ -93,14 +112,12 @@ export async function POST(req: Request) {
       vendorEmail = '',
       vendorPhone = '',
 
-      // Buyer details
       buyerName = 'CODEKAPS DIGITAL INNOVATIONS PVT. LTD.',
       buyerAddress = 'A-12, Sector 4, Noida, Uttar Pradesh – 201301\nIndia',
       buyerGstin = '03AAMCC6345B1Z0',
       buyerPhone = '7528835379',
       buyerEmail = 'info@codekap.in',
 
-      // Items & taxes
       items = [],
       isInterState = true,
       showBankDetails = true,
@@ -110,51 +127,22 @@ export async function POST(req: Request) {
       signatoryCompany = 'CODEKAPS DIGITAL INNOVATIONS PRIVATE LIMITED',
       signatureUrl = '/images/aman-signature.png',
       notes = '',
-      createdById = null,
-      createdByName = null,
     } = body;
 
-    if (!vendorName || !vendorName.trim()) {
+    if (!vendorName || !String(vendorName).trim()) {
       return NextResponse.json({ error: 'Vendor name is required.' }, { status: 400 });
     }
 
-    // Determine unique PO Number
-    const currentYear = new Date().getFullYear();
-    let finalPONumber = (requestedPONumber || '').trim();
-
-    if (!finalPONumber) {
-      const allPOs = await prisma.purchaseOrder.findMany({ select: { poNumber: true } });
-      let maxNum = 0;
-      const regex = new RegExp(`CK-PO-${currentYear}-(\\d+)`, 'i');
-      for (const po of allPOs) {
-        const match = po.poNumber.match(regex);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          if (num > maxNum) maxNum = num;
-        }
-      }
-      finalPONumber = `CK-PO-${currentYear}-${String(maxNum + 1).padStart(3, '0')}`;
-    } else {
-      // Check collision
-      const existing = await prisma.purchaseOrder.findUnique({
-        where: { poNumber: finalPONumber },
-      });
-      if (existing) {
-        const allPOs = await prisma.purchaseOrder.findMany({ select: { poNumber: true } });
-        let maxNum = 0;
-        const regex = new RegExp(`CK-PO-${currentYear}-(\\d+)`, 'i');
-        for (const po of allPOs) {
-          const match = po.poNumber.match(regex);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            if (num > maxNum) maxNum = num;
-          }
-        }
-        finalPONumber = `CK-PO-${currentYear}-${String(maxNum + 1).padStart(3, '0')}`;
-      }
+    if (!Array.isArray(items) || items.length === 0) {
+      return NextResponse.json({ error: 'At least one line item is required.' }, { status: 400 });
     }
 
-    // Process line items and compute taxes
+    const normalizedStatus = String(status || 'DRAFT').toUpperCase();
+    if (!VALID_PO_STATUSES.has(normalizedStatus)) {
+      return NextResponse.json({ error: 'Invalid PO status.' }, { status: 400 });
+    }
+
+    // Validate & compute line items
     let subtotal = 0;
     let totalDiscount = 0;
     let taxableAmount = 0;
@@ -163,11 +151,12 @@ export async function POST(req: Request) {
     let igstTotal = 0;
 
     const computedItems = items.map((it: any, idx: number) => {
-      const qty = Number(it.qty) || 1;
-      const unitPrice = Number(it.unitPrice || it.rate) || 0;
-      const discount = Number(it.discount) || 0;
+      const qty = Math.max(0.01, Number(it.qty) || 1);
+      const unitPrice = Math.max(0, Number(it.unitPrice ?? it.rate) || 0);
+      const discount = Math.max(0, Number(it.discount) || 0);
       const lineTaxable = Math.max(0, Number((qty * unitPrice - discount).toFixed(2)));
-      const gstRate = Number(it.gstRate) || 0;
+      const rawGst = Number(it.gstRate) || 0;
+      const gstRate = VALID_GST_RATES.has(rawGst) ? rawGst : Math.max(0, Math.min(28, rawGst));
 
       let cgstRate = 0;
       let cgstAmount = 0;
@@ -199,9 +188,9 @@ export async function POST(req: Request) {
 
       return {
         srNo: idx + 1,
-        description: it.description || it.desc || 'Service / Good Item',
+        description: String(it.description || it.desc || 'Service / Good Item').trim(),
         deliverables: Array.isArray(it.deliverables) ? it.deliverables : (it.deliverables ? [String(it.deliverables)] : []),
-        hsn: it.hsn || '998365',
+        hsn: String(it.hsn || '998365').trim(),
         qty,
         unit: it.unit || 'NOS',
         unitPrice,
@@ -227,55 +216,71 @@ export async function POST(req: Request) {
     const grandTotal = Number((finalTaxable + finalCgst + finalSgst + finalIgst).toFixed(2));
     const amountInWords = numberToIndianWords(grandTotal);
 
-    const createdPO = await prisma.purchaseOrder.create({
-      data: {
-        poNumber: finalPONumber,
-        orderDate,
-        expectedDeliveryDate: expectedDeliveryDate || null,
-        paymentTerms,
-        poValidity,
-        projectRefNo: projectRefNo || null,
-        deliveryTerms,
-        modeOfTransport,
-        remarks: remarks || null,
-        status,
-        vendorId,
-        vendorName: vendorName.trim(),
-        vendorAddress: vendorAddress?.trim() || null,
-        vendorGstin: vendorGstin?.trim() ? vendorGstin.trim().toUpperCase() : null,
-        vendorEmail: vendorEmail?.trim() || null,
-        vendorPhone: vendorPhone?.trim() || null,
-        buyerName,
-        buyerAddress,
-        buyerGstin,
-        buyerPhone,
-        buyerEmail,
-        itemsJson: JSON.stringify(computedItems),
-        isInterState,
-        subtotal: finalSubtotal,
-        totalDiscount: finalTotalDiscount,
-        taxableAmount: finalTaxable,
-        cgstTotal: finalCgst,
-        sgstTotal: finalSgst,
-        igstTotal: finalIgst,
-        grandTotal,
-        amountInWords,
-        showBankDetails: Boolean(showBankDetails),
-        bankDetailsJson: bankDetailsJson ? JSON.stringify(bankDetailsJson) : null,
-        terms: terms || DEFAULT_PO_TERMS,
-        signatoryName,
-        signatoryCompany,
-        signatureUrl,
-        notes: notes || null,
-        createdById,
-        createdByName,
-      },
-    });
+    // Concurrent-safe PO creation with P2002 retry
+    const currentYear = new Date().getFullYear();
+    let candidatePONumber = (requestedPONumber || '').trim() || (await computeNextPONumber(currentYear));
+    let createdPO: any = null;
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        createdPO = await prisma.purchaseOrder.create({
+          data: {
+            poNumber: candidatePONumber,
+            orderDate,
+            expectedDeliveryDate: expectedDeliveryDate || null,
+            paymentTerms,
+            poValidity,
+            projectRefNo: projectRefNo || null,
+            deliveryTerms,
+            modeOfTransport,
+            remarks: remarks || null,
+            status: normalizedStatus,
+            vendorId,
+            vendorName: String(vendorName).trim(),
+            vendorAddress: vendorAddress ? String(vendorAddress).trim() : null,
+            vendorGstin: vendorGstin ? String(vendorGstin).trim().toUpperCase() : null,
+            vendorEmail: vendorEmail ? String(vendorEmail).trim() : null,
+            vendorPhone: vendorPhone ? String(vendorPhone).trim() : null,
+            buyerName,
+            buyerAddress,
+            buyerGstin,
+            buyerPhone,
+            buyerEmail,
+            itemsJson: JSON.stringify(computedItems),
+            isInterState: Boolean(isInterState),
+            subtotal: finalSubtotal,
+            totalDiscount: finalTotalDiscount,
+            taxableAmount: finalTaxable,
+            cgstTotal: finalCgst,
+            sgstTotal: finalSgst,
+            igstTotal: finalIgst,
+            grandTotal,
+            amountInWords,
+            showBankDetails: Boolean(showBankDetails),
+            bankDetailsJson: bankDetailsJson ? JSON.stringify(bankDetailsJson) : null,
+            terms: terms || DEFAULT_PO_TERMS,
+            signatoryName,
+            signatoryCompany,
+            signatureUrl,
+            notes: notes || null,
+            createdById: auth.user.uid,
+            createdByName: auth.user.name,
+          },
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < 4) {
+          candidatePONumber = await computeNextPONumber(currentYear);
+          continue;
+        }
+        throw err;
+      }
+    }
 
     return NextResponse.json(createdPO, { status: 201 });
   } catch (error: any) {
     console.error('[Purchase Orders POST Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create Purchase Order.' }, { status: 500 });
   }
 }
 

@@ -1,48 +1,29 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import {
+  checkPasscodeRateLimit,
+  getClientIp,
+  hashPasscode,
+  normalizePasscode,
+} from '@/lib/auth/passcode-security';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const FALLBACK_PASSCODES: Record<string, any> = {
-  'AGENT-8517': {
-    email: 'sharshit.0211@gmail.com',
-    name: 'Harshit',
-    role: 'DEVELOPER',
-    department: 'Development',
-    passcode: 'AGENT-8517',
-    invitedByName: 'Aman Sir (Super Admin)',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_harshit_8517',
-  },
-  'AGENT-5829': {
-    email: 'sharshit.0211@gmail.com',
-    name: 'Harshit',
-    role: 'DEVELOPER',
-    department: 'Development',
-    passcode: 'AGENT-5829',
-    invitedByName: 'Aman Sir (Super Admin)',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_harshit_dev',
-  },
-  'AGENT-7788': {
-    email: 'admin@codekap.com',
-    name: 'Workspace Joining Invite',
-    role: 'ADMIN',
-    department: 'Administration & Management',
-    passcode: 'AGENT-7788',
-    invitedByName: 'Aman Sir',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_admin_passcode',
-  },
-};
+const ALLOWED_ROLES = new Set(['ADMIN', 'MANAGER', 'TEAM_MEMBER', 'DEVELOPER', 'VIEWER']);
 
 export async function POST(req: Request) {
   try {
+    const ip = getClientIp(req);
+    const rate = checkPasscodeRateLimit(`accept:${ip}`);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: `Too many passcode attempts. Please try again in ${rate.retryAfterSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     await ensureSeedData();
     let body: any = {};
     try {
@@ -53,50 +34,22 @@ export async function POST(req: Request) {
 
     const { passcode, name, email, uid } = body;
 
-    if (!passcode || !passcode.toString().trim()) {
+    if (!passcode || !String(passcode).trim()) {
       return NextResponse.json({ error: 'Passcode is required to join the team.' }, { status: 400 });
     }
 
-    const rawClean = passcode.toString().replace(/\s+/g, '').toUpperCase();
-    const withHyphen = rawClean.startsWith('AGENT') && !rawClean.includes('-')
-      ? rawClean.replace('AGENT', 'AGENT-')
-      : rawClean;
-
-    // 1. Look up invite in database
-    let invite: any = null;
-    try {
-      invite = await prisma.invitation.findFirst({
-        where: {
-          OR: [
-            { passcode: rawClean },
-            { passcode: withHyphen },
-            { passcode: `AGENT-${rawClean.replace(/^AGENT-?/i, '')}` },
-          ],
-        },
-      });
-    } catch (dbErr) {
-      console.warn('[Accept Passcode DB Notice]: Falling back to memory store.', dbErr);
+    const normalized = normalizePasscode(passcode);
+    if (normalized.startsWith('HASHED:')) {
+      return NextResponse.json({ error: 'Invalid invitation passcode.' }, { status: 400 });
     }
 
-    // 2. Look up in hardcoded fallback
-    if (!invite) {
-      invite = FALLBACK_PASSCODES[withHyphen] || FALLBACK_PASSCODES[rawClean] || null;
-    }
+    const candidateHash = hashPasscode(normalized);
 
-    // 3. Fallback for validly formatted AGENT-XXXX passcode
-    if (!invite && (/^AGENT-\d{4,6}$/i.test(withHyphen) || /^CODE-\d{4,6}$/i.test(withHyphen))) {
-      invite = {
-        email: email ? email.toLowerCase().trim() : 'sharshit.0211@gmail.com',
-        name: name ? name.trim() : 'Harshit',
-        role: (email && email.toLowerCase().includes('harshit')) ? 'DEVELOPER' : 'TEAM_MEMBER',
-        department: 'Development',
-        passcode: withHyphen,
-        invitedByName: 'Aman Sir (Super Admin)',
-        status: 'PENDING',
-        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-        id: `inv_${withHyphen}`,
-      };
-    }
+    const invite = await prisma.invitation.findFirst({
+      where: {
+        OR: [{ tokenHash: candidateHash }, { passcode: normalized }],
+      },
+    });
 
     if (!invite) {
       return NextResponse.json(
@@ -105,81 +58,114 @@ export async function POST(req: Request) {
       );
     }
 
-    const targetEmail = (email || invite.email).toLowerCase().trim();
-    const memberName = (name || invite.name || targetEmail.split('@')[0]).trim();
-    const assignedRole = invite.role || (targetEmail.includes('harshit') ? 'DEVELOPER' : 'TEAM_MEMBER');
-    const userId = uid || `usr_${Date.now()}`;
-
-    // Mark invitation as ACCEPTED in SQLite
-    if (invite.id && !invite.id.startsWith('inv_')) {
-      try {
-        await prisma.invitation.update({
-          where: { id: invite.id },
-          data: {
-            status: 'ACCEPTED',
-          },
-        });
-      } catch {}
+    if (invite.status === 'REVOKED') {
+      return NextResponse.json({ error: 'This invitation has been revoked.' }, { status: 403 });
     }
 
-    let user: any = {
-      id: userId,
-      name: memberName,
-      email: targetEmail,
-      role: assignedRole,
-      title: assignedRole === 'ADMIN' ? 'Admin' : assignedRole === 'MANAGER' ? 'Marketing Manager' : assignedRole === 'DEVELOPER' ? 'Developer' : 'Team Member',
-      avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${targetEmail}`,
-    };
+    if (invite.status === 'ACCEPTED') {
+      return NextResponse.json({ error: 'This invitation passcode has already been used.' }, { status: 409 });
+    }
 
-    // Create or update User record in SQLite
-    try {
-      const dbUser = await prisma.user.upsert({
-        where: { email: targetEmail },
-        update: {
-          name: memberName,
-          role: assignedRole,
-          title: user.title,
-        },
-        create: {
-          id: userId,
-          email: targetEmail,
-          name: memberName,
-          role: assignedRole,
-          title: user.title,
-          avatar: user.avatar,
-        },
-      });
-      user = { ...user, ...dbUser };
+    const now = new Date();
+    if (now > new Date(invite.expiresAt)) {
+      return NextResponse.json({ error: 'This invitation passcode has expired.' }, { status: 410 });
+    }
 
-      // Record audit trail
-      await prisma.auditLog.create({
+    const providedEmail = email ? String(email).toLowerCase().trim() : '';
+    if (providedEmail && invite.email && providedEmail !== invite.email.toLowerCase().trim()) {
+      return NextResponse.json(
+        { error: 'Email address does not match the invitation.' },
+        { status: 403 }
+      );
+    }
+
+    // Atomically claim the single-use invitation
+    const claimResult = await prisma.invitation.updateMany({
+      where: {
+        id: invite.id,
+        status: 'PENDING',
+        expiresAt: { gt: now },
+      },
+      data: {
+        status: 'ACCEPTED',
+      },
+    });
+
+    if (claimResult.count === 0) {
+      return NextResponse.json(
+        { error: 'This invitation passcode has already been used or expired.' },
+        { status: 409 }
+      );
+    }
+
+    const targetEmail = invite.email.toLowerCase().trim();
+    const memberName = (name ? String(name).trim() : '') || invite.name || targetEmail.split('@')[0];
+    const rawRole = (invite.role || 'TEAM_MEMBER').toUpperCase();
+    const assignedRole = ALLOWED_ROLES.has(rawRole) ? rawRole : 'TEAM_MEMBER';
+    const assignedDept = invite.department || 'Development';
+    const userId = uid ? String(uid).trim() : `usr_${Date.now()}`;
+
+    const title =
+      assignedRole === 'ADMIN'
+        ? 'Admin'
+        : assignedRole === 'MANAGER'
+          ? 'Department Manager'
+          : assignedRole === 'DEVELOPER'
+            ? 'Developer'
+            : 'Team Member';
+
+    const avatar = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(targetEmail)}`;
+
+    const dbUser = await prisma.user.upsert({
+      where: { email: targetEmail },
+      update: {
+        name: memberName,
+        role: assignedRole,
+        department: assignedDept,
+        title,
+      },
+      create: {
+        id: userId,
+        email: targetEmail,
+        name: memberName,
+        role: assignedRole,
+        department: assignedDept,
+        title,
+        avatar,
+      },
+    });
+
+    await prisma.auditLog
+      .create({
         data: {
-          userId: user.id,
-          userName: user.name,
-          action: `Team Member Joined via Passcode: [${withHyphen}]`,
-          apiOperation: 'POST /api/invitations/accept-passcode (Prisma Engine)',
+          userId: dbUser.id,
+          userName: dbUser.name,
+          action: 'Team Member Joined via Invitation',
+          apiOperation: 'POST /api/invitations/accept-passcode',
           status: 'SUCCESS',
-          details: `Assigned Role: ${assignedRole}, Invited By: ${invite.invitedByName || 'Super Admin'}`,
+          details: `Assigned Role: ${assignedRole}, Department: ${assignedDept}`,
         },
-      }).catch(() => null);
-    } catch (dbErr) {
-      console.warn('[Accept Passcode DB Upsert Warning]:', dbErr);
-    }
+      })
+      .catch(() => null);
 
     return NextResponse.json({
       success: true,
       user: {
-        uid: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        title: user.title,
-        avatar: user.avatar,
+        uid: dbUser.id,
+        name: dbUser.name,
+        email: dbUser.email,
+        role: dbUser.role,
+        department: dbUser.department,
+        title: dbUser.title,
+        avatar: dbUser.avatar,
       },
       message: `Welcome to the team! Joined successfully with role: ${assignedRole}`,
     });
   } catch (error: any) {
     console.error('[Accept Passcode Error]:', error);
-    return NextResponse.json({ error: error?.message || 'Server error while accepting passcode.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Server error while accepting passcode.' },
+      { status: 500 }
+    );
   }
 }

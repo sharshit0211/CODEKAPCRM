@@ -16,9 +16,16 @@ export interface SendInvitationEmailParams {
 export async function sendInvitationEmail(
   params: SendInvitationEmailParams
 ): Promise<{ success: boolean; delivered: boolean; messageId?: string; info?: string }> {
-  const smtpUser = process.env.SMTP_USER || 'harshitsingh19622@gmail.com';
-  const smtpPass = process.env.SMTP_PASS || 'gbvqcaojszvhuvei';
-  const emailFrom = `"CodeKap OS" <${smtpUser}>`;
+  const smtpUser = process.env.SMTP_USER;
+  const smtpPass = process.env.SMTP_PASS;
+  if (!smtpUser || !smtpPass) {
+    return {
+      success: false,
+      delivered: false,
+      info: 'SMTP_USER or SMTP_PASS is not configured in server environment.',
+    };
+  }
+  const emailFrom = process.env.EMAIL_FROM || `"CodeKap OS" <${smtpUser}>`;
 
   const { toEmail, role, invitedByName, passcode, invitationUrl, message } = params;
 

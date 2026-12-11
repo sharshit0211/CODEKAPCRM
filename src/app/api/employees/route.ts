@@ -1,78 +1,77 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  canManageEmployees,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+  requirePermission,
+} from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const employees = await prisma.employee.findMany({
       orderBy: { createdAt: 'desc' },
     });
 
-    if (employees.length === 0) {
-      return NextResponse.json([
-        {
-          id: 'emp_01',
-          employeeId: 'CK-EMP-001',
-          name: 'Aman Sir',
-          email: 'aman@codekap.com',
-          phone: '+91 98765 43210',
-          department: 'Administration & Management',
-          designation: 'Founder & CEO',
-          role: 'SUPER_ADMIN',
-          joiningDate: '2025-01-01',
-          status: 'ACTIVE',
-          workloadScore: 40,
-          avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-        },
-        {
-          id: 'emp_02',
-          employeeId: 'CK-EMP-002',
-          name: 'Harshit Singh',
-          email: 'harshitsingh19622@gmail.com',
-          phone: '+91 91234 56789',
-          department: 'Development',
-          designation: 'Lead Architect / Senior Engineer',
-          role: 'DEPT_HEAD',
-          managerName: 'Aman Sir',
-          joiningDate: '2025-06-15',
-          status: 'ACTIVE',
-          workloadScore: 85,
-          avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=harshit',
-        },
-        {
-          id: 'emp_03',
-          employeeId: 'CK-EMP-003',
-          name: 'Pooja Sharma',
-          email: 'pooja.sharma@codekap.com',
-          phone: '+91 98111 22334',
-          department: 'Digital Marketing',
-          designation: 'Performance Marketing Strategist',
-          role: 'EMPLOYEE',
-          managerName: 'Aman Sir',
-          joiningDate: '2025-08-01',
-          status: 'ACTIVE',
-          workloadScore: 60,
-          avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=pooja',
-        },
-      ]);
+    if (isSuperAdmin(auth.user)) {
+      return NextResponse.json(employees);
     }
 
-    return NextResponse.json(employees);
+    if (isDepartmentAdmin(auth.user)) {
+      return NextResponse.json(
+        employees.filter((e) => canAccessDepartment(auth.user, e.department))
+      );
+    }
+
+    // Regular members see only their own employee record or active peers in their own department
+    return NextResponse.json(
+      employees.filter(
+        (e) =>
+          e.email.toLowerCase() === auth.user.email.toLowerCase() ||
+          canAccessDepartment(auth.user, e.department)
+      )
+    );
   } catch (error: any) {
     console.error('[Employees GET Error]:', error);
-    return NextResponse.json([], { status: 500 });
+    return NextResponse.json({ error: 'Failed to load employees.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
-    const { name, email, phone, department, designation, role = 'EMPLOYEE', managerName } = body;
+    const {
+      name,
+      email,
+      phone,
+      department = 'Development',
+      designation,
+      role = 'EMPLOYEE',
+      managerName,
+    } = body;
+
+    if (!canManageEmployees(auth.user, department)) {
+      return forbiddenResponse('Forbidden: Only Super Admin or the Department Admin can add employees here.');
+    }
+
+    if (!isSuperAdmin(auth.user) && String(role).toUpperCase() === 'SUPER_ADMIN') {
+      return forbiddenResponse('Forbidden: Only Super Admin can assign SUPER_ADMIN role.');
+    }
 
     if (!name || !email) {
       return NextResponse.json({ error: 'Name and email are required.' }, { status: 400 });
@@ -84,13 +83,13 @@ export async function POST(req: Request) {
     const newEmp = await prisma.employee.create({
       data: {
         employeeId,
-        name: name.trim(),
-        email: email.toLowerCase().trim(),
-        phone: phone?.trim() || null,
-        department: department || 'Development',
-        designation: designation?.trim() || 'Software Engineer',
-        role,
-        managerName: managerName || 'Aman Sir',
+        name: String(name).trim(),
+        email: String(email).toLowerCase().trim(),
+        phone: phone ? String(phone).trim() : null,
+        department: String(department).trim(),
+        designation: designation ? String(designation).trim() : 'Software Engineer',
+        role: String(role).toUpperCase(),
+        managerName: managerName ? String(managerName).trim() : auth.user.name,
         joiningDate: new Date().toISOString().split('T')[0],
         status: 'ACTIVE',
         avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(email)}`,
@@ -98,18 +97,34 @@ export async function POST(req: Request) {
       },
     });
 
-    return NextResponse.json(newEmp);
+    return NextResponse.json(newEmp, { status: 201 });
   } catch (error: any) {
     console.error('[Employees POST Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create employee.' }, { status: 500 });
   }
 }
 
 export async function PUT(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
-    const { id, employeeId, name, email, phone, department, designation, role, status, workloadScore, avatar, managerName } = body;
+    const {
+      id,
+      employeeId,
+      name,
+      email,
+      phone,
+      department,
+      designation,
+      role,
+      status,
+      workloadScore,
+      avatar,
+      managerName,
+    } = body;
 
     const targetId = id || employeeId;
     if (!targetId) {
@@ -121,7 +136,7 @@ export async function PUT(req: Request) {
         OR: [
           { id: targetId },
           { employeeId: targetId },
-          ...(email ? [{ email: email.toLowerCase().trim() }] : []),
+          ...(email ? [{ email: String(email).toLowerCase().trim() }] : []),
         ],
       },
     });
@@ -130,23 +145,35 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Employee not found.' }, { status: 404 });
     }
 
+    if (!canManageEmployees(auth.user, existing.department)) {
+      return forbiddenResponse('Forbidden: You do not have permission to update this employee.');
+    }
+
+    if (!isSuperAdmin(auth.user)) {
+      if (department && !canAccessDepartment(auth.user, department)) {
+        return forbiddenResponse('Forbidden: Cannot transfer employee to another department.');
+      }
+      if (role && String(role).toUpperCase() === 'SUPER_ADMIN') {
+        return forbiddenResponse('Forbidden: Only Super Admin can assign SUPER_ADMIN role.');
+      }
+    }
+
     const updated = await prisma.employee.update({
       where: { id: existing.id },
       data: {
-        ...(name ? { name: name.trim() } : {}),
-        ...(email ? { email: email.toLowerCase().trim() } : {}),
-        phone: phone !== undefined ? (phone?.trim() || null) : undefined,
-        ...(department ? { department: department.trim() } : {}),
-        ...(designation ? { designation: designation.trim() } : {}),
-        ...(role ? { role } : {}),
-        ...(status ? { status } : {}),
+        ...(name ? { name: String(name).trim() } : {}),
+        ...(email ? { email: String(email).toLowerCase().trim() } : {}),
+        phone: phone !== undefined ? (phone ? String(phone).trim() : null) : undefined,
+        ...(department ? { department: String(department).trim() } : {}),
+        ...(designation ? { designation: String(designation).trim() } : {}),
+        ...(role ? { role: String(role).toUpperCase() } : {}),
+        ...(status ? { status: String(status).toUpperCase() } : {}),
         ...(workloadScore !== undefined ? { workloadScore: Number(workloadScore) } : {}),
         ...(avatar !== undefined ? { avatar: avatar || null } : {}),
-        ...(managerName !== undefined ? { managerName: managerName?.trim() || null } : {}),
+        ...(managerName !== undefined ? { managerName: managerName ? String(managerName).trim() : null } : {}),
       },
     });
 
-    // Sync with User table if matching email exists
     try {
       if (updated.email) {
         await prisma.user.updateMany({
@@ -164,7 +191,7 @@ export async function PUT(req: Request) {
     return NextResponse.json(updated);
   } catch (error: any) {
     console.error('[Employees PUT Error]:', error);
-    return NextResponse.json({ error: error.message || 'Failed to update employee.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to update employee.' }, { status: 500 });
   }
 }
 
@@ -173,6 +200,13 @@ export async function PATCH(req: Request) {
 }
 
 export async function DELETE(req: Request) {
+  const auth = await requirePermission(
+    req,
+    isSuperAdmin,
+    'Forbidden: Only Super Admin can delete employees.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const url = new URL(req.url);
@@ -191,10 +225,7 @@ export async function DELETE(req: Request) {
 
     const existing = await prisma.employee.findFirst({
       where: {
-        OR: [
-          { id: targetId },
-          { employeeId: targetId },
-        ],
+        OR: [{ id: targetId }, { employeeId: targetId }],
       },
     });
 
@@ -209,6 +240,6 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success: true, message: 'Employee permanently removed.' });
   } catch (error: any) {
     console.error('[Employees DELETE Error]:', error);
-    return NextResponse.json({ error: error.message || 'Failed to delete employee.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to delete employee.' }, { status: 500 });
   }
 }

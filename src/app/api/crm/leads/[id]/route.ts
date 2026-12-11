@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(
+    req,
+    (u) => isSuperAdmin(u) || canAccessDepartment(u, 'SALES') || canAccessDepartment(u, 'MANAGEMENT'),
+    'Forbidden: Sales or Admin access required to update leads.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await context.params;
@@ -35,6 +43,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 }
 
 export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(
+    req,
+    (u) => isSuperAdmin(u) || canAccessDepartment(u, 'SALES') || canAccessDepartment(u, 'MANAGEMENT'),
+    'Forbidden: Sales or Admin access required to delete leads.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await context.params;

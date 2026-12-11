@@ -75,64 +75,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const fetchProfile = async (fbUser: FirebaseUser) => {
     try {
-      const initialAdminEmails = [
-        'aman@codekap.com',
-        'harshitsingh19622@gmail.com',
-        (process.env.NEXT_PUBLIC_INITIAL_ADMIN_EMAIL || '').toLowerCase().trim(),
-      ].filter(Boolean);
-      const isInitialAdmin = fbUser.email && initialAdminEmails.includes(fbUser.email.toLowerCase().trim());
-      const defaultUsername = fbUser.email ? fbUser.email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') : fbUser.uid.substring(0, 8);
+      const token = await fbUser.getIdToken().catch(() => null);
+      if (!token) return;
 
-      let existingAvatar = '';
-      try {
-        const cached = localStorage.getItem('agent_ai_user_session');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed.avatar) existingAvatar = parsed.avatar;
+      const res = await fetch('/api/profile', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (res.ok) {
+        const dbData = await res.json();
+        if (dbData && !dbData.error && dbData.name) {
+          setProfile(dbData);
+          try {
+            localStorage.setItem('agent_ai_user_session', JSON.stringify(dbData));
+          } catch {}
+          return;
         }
-      } catch {}
+      }
 
-      const fastProfile: UserProfile = {
-        uid: fbUser.uid,
-        name: fbUser.displayName || (isInitialAdmin ? (fbUser.email?.includes('aman') ? 'Aman Sir' : 'Harshit Singh') : (fbUser.email?.split('@')[0] || 'User')),
-        email: fbUser.email || '',
-        username: defaultUsername,
-        role: isInitialAdmin ? 'ADMIN' : 'TEAM_MEMBER',
-        status: 'ACTIVE',
-        emailVerified: fbUser.emailVerified || false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        avatar: existingAvatar || (isInitialAdmin ? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80' : `https://api.dicebear.com/7.x/avataaars/svg?seed=${fbUser.uid}`),
-        title: isInitialAdmin ? (fbUser.email?.includes('aman') ? 'Founder & CEO' : 'Super Admin') : 'Team Member',
-        department: isInitialAdmin ? 'Administration & Management' : 'Development',
-      };
-
-      setProfile(fastProfile);
-      try {
-        localStorage.setItem('agent_ai_user_session', JSON.stringify(fastProfile));
-      } catch {}
-
-      // Immediately fetch persistent profile from SQLite DB (Single Source of Truth)
-      try {
-        const token = await fbUser.getIdToken().catch(() => null);
-        const headers: Record<string, string> = {};
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-        headers['X-User-Id'] = fbUser.uid;
-        if (fbUser.email) headers['X-User-Email'] = fbUser.email;
-
-        const res = await fetch('/api/profile', { headers });
-        if (res.ok) {
-          const dbData = await res.json();
-          if (dbData && !dbData.error && dbData.name) {
-            setProfile(dbData);
-            try {
-              localStorage.setItem('agent_ai_user_session', JSON.stringify(dbData));
-            } catch {}
-            return;
-          }
-        }
-      } catch (err) {
-        console.warn('[AuthProvider] API Profile sync warning:', err);
+      // If server rejects (401/403), do not grant fallback admin or user session
+      if (res.status === 401 || res.status === 403) {
+        setProfile(null);
+        try {
+          localStorage.removeItem('agent_ai_user_session');
+        } catch {}
       }
     } catch (err) {
       console.warn('[AuthProvider] fetchProfile error:', err);
@@ -140,31 +106,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
-    // 1. Read existing saved session from localStorage if user had logged in previously
     try {
       const cached = localStorage.getItem('agent_ai_user_session');
       if (cached) {
         const parsed = JSON.parse(cached);
         setProfile(parsed);
-
-        // Background sync to ensure fresh profile data from DB on hard refresh
-        fetch('/api/profile', {
-          headers: {
-            'X-User-Id': parsed.uid || 'usr_aman',
-            'X-User-Email': parsed.email || 'aman@codekap.com',
-            'X-User-Role': parsed.role || 'ADMIN',
-          },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((dbData) => {
-            if (dbData && !dbData.error && dbData.name) {
-              setProfile(dbData);
-              try {
-                localStorage.setItem('agent_ai_user_session', JSON.stringify(dbData));
-              } catch {}
-            }
-          })
-          .catch(() => {});
       } else {
         setProfile(null);
       }
@@ -266,106 +212,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch {}
       }
 
-      const isMockKey =
-        !process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-        process.env.NEXT_PUBLIC_FIREBASE_API_KEY === 'mock_api_key' ||
-        process.env.NEXT_PUBLIC_FIREBASE_API_KEY.includes('mock');
+      // Authenticate strictly via Firebase Auth
+      try {
+        const cred = await signInWithEmailAndPassword(clientAuth, emailToUse, password);
+        await recordAuditLog({
+          userId: cred.user.uid,
+          userName: cred.user.displayName || cred.user.email || 'User',
+          action: 'USER_LOGIN',
+          status: 'SUCCESS',
+          details: `User logged in with email: ${emailToUse}`,
+        });
 
-      // Attempt Firebase client sign-in only if real credentials provided
-      if (!isMockKey) {
-        try {
-          const cred = await signInWithEmailAndPassword(clientAuth, emailToUse, password);
-          await recordAuditLog({
-            userId: cred.user.uid,
-            userName: cred.user.displayName || cred.user.email || 'User',
-            action: 'USER_LOGIN',
-            status: 'SUCCESS',
-            details: `User logged in with email: ${emailToUse}`,
-          });
-
-          await fetchProfile(cred.user);
-          setLoading(false);
-          return { success: true };
-        } catch (authErr: any) {
-          console.warn('[signIn Firebase Auth warn]:', authErr);
-        }
-      }
-
-      // Check if user is Super Admin
-      const initialAdminEmails = [
-        'aman@codekap.com',
-        'harshitsingh19622@gmail.com',
-        (process.env.NEXT_PUBLIC_INITIAL_ADMIN_EMAIL || '').toLowerCase().trim(),
-      ].filter(Boolean);
-      const isInitialAdmin =
-        initialAdminEmails.includes(lowerInput) ||
-        lowerInput === 'aman' ||
-        lowerInput === 'usr_aman';
-
-      if (isInitialAdmin) {
-        let adminProf: UserProfile = { ...DEFAULT_DEV_ADMIN };
-        try {
-          const profRes = await fetch('/api/profile', {
-            headers: {
-              'X-User-Id': 'usr_aman',
-              'X-User-Email': 'aman@codekap.com',
-              'X-User-Role': 'ADMIN',
-            },
-          });
-          if (profRes.ok) {
-            const dbData = await profRes.json();
-            if (dbData && !dbData.error && dbData.name) {
-              adminProf = { ...adminProf, ...dbData };
-            }
-          }
-        } catch {}
-
-        setProfile(adminProf);
-        try {
-          localStorage.setItem('agent_ai_user_session', JSON.stringify(adminProf));
-        } catch {}
+        await fetchProfile(cred.user);
         setLoading(false);
         return { success: true };
-      }
-
-      // Non-Super Admin: Check if account exists among registered members who joined via passcode
-      try {
-        const usersRes = await fetch('/api/users');
-        if (usersRes.ok) {
-          const registeredUsers: any[] = await usersRes.json();
-          const matchedUser = registeredUsers.find(
-            (u) =>
-              u.email?.toLowerCase() === lowerInput ||
-              u.username?.toLowerCase() === lowerInput ||
-              u.email?.toLowerCase() === emailToUse.toLowerCase()
-          );
-
-          if (matchedUser) {
-            const memberProfile: UserProfile = {
-              uid: matchedUser.uid,
-              name: matchedUser.name,
-              email: matchedUser.email,
-              username: matchedUser.username || matchedUser.email.split('@')[0],
-              role: matchedUser.role || 'TEAM_MEMBER',
-              status: matchedUser.status || 'ACTIVE',
-              emailVerified: true,
-              createdAt: matchedUser.createdAt,
-              updatedAt: matchedUser.updatedAt,
-              avatar: matchedUser.avatar,
-              title: matchedUser.title || 'Team Member',
-              department: matchedUser.department || 'Development',
-            };
-
-            setProfile(memberProfile);
-            try {
-              localStorage.setItem('agent_ai_user_session', JSON.stringify(memberProfile));
-            } catch {}
-            setLoading(false);
-            return { success: true };
-          }
-        }
-      } catch (checkErr) {
-        console.warn('[User Verification Note]:', checkErr);
+      } catch (authErr: any) {
+        console.warn('[signIn Firebase Auth failed]:', authErr?.code || authErr?.message);
+        setLoading(false);
+        return {
+          success: false,
+          error: 'Invalid email or password. Please check your credentials and try again.',
+        };
       }
 
       setLoading(false);
@@ -544,73 +411,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signInAsSuperAdmin = async (pin: string): Promise<{ success: boolean; error?: string }> => {
-    const cleanPin = pin.trim();
-    if (cleanPin !== '090807') {
-      return {
-        success: false,
-        error: 'Invalid Super Admin Verification Code. Access Denied.',
-      };
-    }
-
-    let superAdminProfile: UserProfile = {
-      uid: 'usr_aman',
-      name: 'Aman Sir',
-      email: 'aman@codekap.com',
-      username: 'aman',
-      role: 'ADMIN',
-      status: 'ACTIVE',
-      emailVerified: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString(),
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      title: 'Super Admin / Founder & CEO',
-      department: 'Administration & Management',
+  const signInAsSuperAdmin = async (_pin: string): Promise<{ success: boolean; error?: string }> => {
+    return {
+      success: false,
+      error: 'Direct PIN bypass is disabled for security. Please sign in with your verified email and password.',
     };
-
-    // Check cached session for custom name or custom uploaded avatar
-    try {
-      const cached = localStorage.getItem('agent_ai_user_session');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.email === 'aman@codekap.com' || parsed.uid === 'usr_aman') {
-          superAdminProfile = { ...superAdminProfile, ...parsed };
-        }
-      }
-    } catch {}
-
-    // Synchronously fetch persisted profile from DB to guarantee custom photo on fresh login
-    try {
-      const res = await fetch('/api/profile', {
-        headers: { 'X-User-Id': 'usr_aman', 'X-User-Role': 'ADMIN' },
-      });
-      if (res.ok) {
-        const dbProf = await res.json();
-        if (dbProf && !dbProf.error && dbProf.name) {
-          superAdminProfile = { ...superAdminProfile, ...dbProf };
-        }
-      }
-    } catch {}
-
-    setProfile(superAdminProfile);
-    try {
-      localStorage.setItem('agent_ai_user_session', JSON.stringify(superAdminProfile));
-    } catch {}
-
-    return { success: true };
   };
 
   const refreshProfile = async () => {
     try {
       const token = await getIdToken().catch(() => null);
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (profile?.uid) headers['X-User-Id'] = profile.uid;
-      if (profile?.role) headers['X-User-Role'] = profile.role;
-      if (profile?.email) headers['X-User-Email'] = profile.email;
+      if (!token) return;
 
-      const res = await fetch('/api/profile', { headers });
+      const res = await fetch('/api/profile', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         const updated = await res.json();
         if (updated && !updated.error && updated.name) {

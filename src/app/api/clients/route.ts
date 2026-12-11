@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../lib/prisma';
 import { ensureSeedData } from '../../../lib/seed';
+import { requireAuth } from '../../../lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  isDepartmentAdmin,
+  isSuperAdmin,
+  requirePermission,
+} from '../../../lib/auth/rbac';
 
 function generateClientCode(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'CLI';
@@ -11,7 +18,10 @@ function generateClientCode(name: string): string {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const clients = await prisma.client.findMany({
@@ -19,22 +29,38 @@ export async function GET() {
     });
     return NextResponse.json(clients);
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Clients GET Error]:', error);
+    return NextResponse.json({ error: 'Failed to load clients.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) =>
+      isSuperAdmin(u) ||
+      isDepartmentAdmin(u) ||
+      canAccessDepartment(u, 'SALES') ||
+      canAccessDepartment(u, 'MARKETING'),
+    'Forbidden: You do not have permission to create clients.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const data = await req.json();
 
+    if (!data.name || !String(data.name).trim()) {
+      return NextResponse.json({ error: 'Client name is required.' }, { status: 400 });
+    }
+
     const clientCode = (data.clientCode && data.clientCode.trim())
       ? data.clientCode.trim().toUpperCase()
-      : generateClientCode(data.name || 'Client');
+      : generateClientCode(data.name);
 
     const clientData = {
-      name: data.name,
-      businessName: data.businessName || data.name,
+      name: String(data.name).trim(),
+      businessName: data.businessName || String(data.name).trim(),
       clientCode: clientCode,
       githubRepo: data.githubRepo || '',
       deploymentUrl: data.deploymentUrl || '',
@@ -49,41 +75,44 @@ export async function POST(req: Request) {
       contactPhone: data.contactPhone || '',
       description: data.description || '',
       brandTone: data.brandTone || 'Professional, Modern',
-      logoUrl: data.logoUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(data.name || 'business')}`,
+      logoUrl: data.logoUrl || `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(data.name)}`,
     };
 
-    let newClient: any = null;
-    try {
-      newClient = await prisma.client.create({
-        data: clientData,
-      });
+    const newClient = await prisma.client.create({
+      data: clientData,
+    });
 
-      try {
-        await prisma.auditLog.create({
-          data: {
-            action: `Added new client/business: ${newClient.name} [Code: ${newClient.clientCode}]`,
-            status: 'SUCCESS',
-            details: `Code: ${newClient.clientCode}, Repo: ${newClient.githubRepo || 'N/A'}, Deployment: ${newClient.deploymentUrl || 'Pending'}`,
-          },
-        });
-      } catch {}
-    } catch (dbErr: any) {
-      console.warn('[Clients POST Serverless Note]:', dbErr?.message);
-      newClient = {
-        id: `cli_${Date.now()}`,
-        ...clientData,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    await prisma.auditLog
+      .create({
+        data: {
+          userId: auth.user.uid,
+          userName: auth.user.name,
+          action: `Added new client/business: ${newClient.name} [Code: ${newClient.clientCode}]`,
+          status: 'SUCCESS',
+          details: `Code: ${newClient.clientCode}`,
+        },
+      })
+      .catch(() => null);
 
-    return NextResponse.json(newClient);
+    return NextResponse.json(newClient, { status: 201 });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Clients POST Error]:', error);
+    return NextResponse.json({ error: 'Failed to create client.' }, { status: 500 });
   }
 }
 
 export async function PATCH(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) =>
+      isSuperAdmin(u) ||
+      isDepartmentAdmin(u) ||
+      canAccessDepartment(u, 'SALES') ||
+      canAccessDepartment(u, 'MARKETING'),
+    'Forbidden: You do not have permission to update clients.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     const data = await req.json();
     const { id, ...updateFields } = data;
@@ -91,52 +120,56 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: 'Client ID is required' }, { status: 400 });
     }
 
-    let updatedClient: any = null;
-    try {
-      updatedClient = await prisma.client.update({
-        where: { id },
-        data: {
-          ...(updateFields.name && { name: updateFields.name }),
-          ...(updateFields.businessName !== undefined && { businessName: updateFields.businessName }),
-          ...(updateFields.clientCode !== undefined && { clientCode: updateFields.clientCode }),
-          ...(updateFields.githubRepo !== undefined && { githubRepo: updateFields.githubRepo }),
-          ...(updateFields.deploymentUrl !== undefined && { deploymentUrl: updateFields.deploymentUrl }),
-          ...(updateFields.status !== undefined && { status: updateFields.status }),
-          ...(updateFields.website !== undefined && { website: updateFields.website }),
-          ...(updateFields.industry && { industry: updateFields.industry }),
-          ...(updateFields.country !== undefined && { country: updateFields.country }),
-          ...(updateFields.province !== undefined && { province: updateFields.province }),
-          ...(updateFields.city !== undefined && { city: updateFields.city }),
-          ...(updateFields.contactName !== undefined && { contactName: updateFields.contactName }),
-          ...(updateFields.contactEmail !== undefined && { contactEmail: updateFields.contactEmail }),
-          ...(updateFields.contactPhone !== undefined && { contactPhone: updateFields.contactPhone }),
-          ...(updateFields.description !== undefined && { description: updateFields.description }),
-          ...(updateFields.brandTone !== undefined && { brandTone: updateFields.brandTone }),
-          ...(updateFields.logoUrl !== undefined && { logoUrl: updateFields.logoUrl }),
-        },
-      });
+    const updatedClient = await prisma.client.update({
+      where: { id },
+      data: {
+        ...(updateFields.name && { name: updateFields.name }),
+        ...(updateFields.businessName !== undefined && { businessName: updateFields.businessName }),
+        ...(updateFields.clientCode !== undefined && { clientCode: updateFields.clientCode }),
+        ...(updateFields.githubRepo !== undefined && { githubRepo: updateFields.githubRepo }),
+        ...(updateFields.deploymentUrl !== undefined && { deploymentUrl: updateFields.deploymentUrl }),
+        ...(updateFields.status !== undefined && { status: updateFields.status }),
+        ...(updateFields.website !== undefined && { website: updateFields.website }),
+        ...(updateFields.industry && { industry: updateFields.industry }),
+        ...(updateFields.country !== undefined && { country: updateFields.country }),
+        ...(updateFields.province !== undefined && { province: updateFields.province }),
+        ...(updateFields.city !== undefined && { city: updateFields.city }),
+        ...(updateFields.contactName !== undefined && { contactName: updateFields.contactName }),
+        ...(updateFields.contactEmail !== undefined && { contactEmail: updateFields.contactEmail }),
+        ...(updateFields.contactPhone !== undefined && { contactPhone: updateFields.contactPhone }),
+        ...(updateFields.description !== undefined && { description: updateFields.description }),
+        ...(updateFields.brandTone !== undefined && { brandTone: updateFields.brandTone }),
+        ...(updateFields.logoUrl !== undefined && { logoUrl: updateFields.logoUrl }),
+      },
+    });
 
-      try {
-        await prisma.auditLog.create({
-          data: {
-            action: `Updated client/business: ${updatedClient.name} [Code: ${updatedClient.clientCode}]`,
-            status: 'SUCCESS',
-            details: `Deployment: ${updatedClient.deploymentUrl || 'None'}`,
-          },
-        });
-      } catch {}
-    } catch (dbErr: any) {
-      console.warn('[Clients PATCH Serverless Note]:', dbErr?.message);
-      updatedClient = { id, ...updateFields, updatedAt: new Date().toISOString() };
-    }
+    await prisma.auditLog
+      .create({
+        data: {
+          userId: auth.user.uid,
+          userName: auth.user.name,
+          action: `Updated client/business: ${updatedClient.name}`,
+          status: 'SUCCESS',
+          details: `Code: ${updatedClient.clientCode || 'N/A'}`,
+        },
+      })
+      .catch(() => null);
 
     return NextResponse.json(updatedClient);
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Clients PATCH Error]:', error);
+    return NextResponse.json({ error: 'Failed to update client.' }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request) {
+  const auth = await requirePermission(
+    req,
+    isSuperAdmin,
+    'Forbidden: Only Super Admin can delete clients.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
@@ -144,16 +177,13 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Client ID is required' }, { status: 400 });
     }
 
-    try {
-      await prisma.client.delete({
-        where: { id },
-      });
-    } catch (dbErr: any) {
-      console.warn('[Clients DELETE Serverless Note]:', dbErr?.message);
-    }
+    await prisma.client.delete({
+      where: { id },
+    });
 
     return NextResponse.json({ success: true, message: 'Client removed successfully' });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Clients DELETE Error]:', error);
+    return NextResponse.json({ error: 'Failed to delete client.' }, { status: 500 });
   }
 }

@@ -1,26 +1,23 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    isSuperAdmin,
+    'Forbidden: Only Super Admin (ADMIN) can trigger global emergency stop.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
-    const body = await req.json();
-    const { userId, userName, confirmationReason } = body;
-
-    // Verify Admin Role
-    const user = userId ? await prisma.user.findUnique({ where: { id: userId } }) : null;
-    const role = user?.role || 'ADMIN';
-
-    if (role !== 'ADMIN') {
-      return NextResponse.json(
-        { error: 'Forbidden: Only ADMIN users can trigger global emergency stop.' },
-        { status: 403 }
-      );
-    }
+    const body = await req.json().catch(() => ({}));
+    const { confirmationReason } = body;
 
     // Pause all ACTIVE campaigns
     const updatedCount = await prisma.campaign.updateMany({
@@ -31,8 +28,8 @@ export async function POST(req: Request) {
     // Record Audit Log
     await prisma.auditLog.create({
       data: {
-        userId: user?.id || null,
-        userName: user?.name || userName || 'Aman Sir (ADMIN)',
+        userId: auth.user.uid,
+        userName: auth.user.name,
         action: 'TRIGGERED GLOBAL EMERGENCY STOP',
         status: 'WARNING',
         details: `ADMIN Emergency Stop triggered! Paused ${updatedCount.count} active campaigns. Reason: ${confirmationReason || 'Administrative emergency halt.'}`,
@@ -45,6 +42,7 @@ export async function POST(req: Request) {
       pausedCampaignsCount: updatedCount.count,
     });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Emergency Stop Error]:', error);
+    return NextResponse.json({ error: 'Failed to execute emergency stop.' }, { status: 500 });
   }
 }

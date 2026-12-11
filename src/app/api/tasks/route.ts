@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyServerAuth } from '@/lib/auth/server-auth';
-import { TaskPriority, TaskStatus } from '@/lib/types';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+} from '@/lib/auth/rbac';
+import { TaskPriority } from '@/lib/types';
 import { ensureSeedData } from '@/lib/seed';
 import { createTaskInFirestore } from '@/lib/firebase/firestore-service';
 import nodemailer from 'nodemailer';
@@ -13,13 +19,9 @@ export async function GET(req: Request) {
   try {
     await ensureSeedData();
 
-    const authResult = await verifyServerAuth(req);
-    if (!authResult.authenticated || !authResult.user) {
-      return NextResponse.json(
-        { error: authResult.error || 'Authentication required to view tasks.' },
-        { status: authResult.statusCode || 401 }
-      );
-    }
+    const auth = await requireAuth(req);
+    if (auth.response) return auth.response;
+    const currentUser = auth.user;
 
     const { searchParams } = new URL(req.url);
     const filterUser = searchParams.get('userId');
@@ -27,31 +29,40 @@ export async function GET(req: Request) {
     const filterStatus = searchParams.get('status');
     const all = searchParams.get('all') === 'true';
 
-    const currentUser = authResult.user;
-    const isSuper = currentUser.role === 'ADMIN' || currentUser.email === 'aman@codekap.com';
-
     const whereClause: any = {};
 
-    // If viewing personal tasks or non-super admin
-    if (!isSuper || (!all && (filterUser || filterEmail))) {
-      const targetUserId = filterUser || currentUser.uid;
-      const targetUserEmail = (filterEmail || currentUser.email || '').toLowerCase().trim();
-      const targetUserName = currentUser.name || '';
-
-      const orConditions: any[] = [
-        { assignedToId: targetUserId },
-        { assignedToEmail: targetUserEmail },
-      ];
-
-      if (targetUserEmail.includes('harshit') || targetUserName.toLowerCase().includes('harshit')) {
-        orConditions.push(
-          { assignedToEmail: 'harshitsingh19622@gmail.com' },
-          { assignedToEmail: 'harshit@codekap.com' },
-          { assignedToName: { contains: 'Harshit' } }
-        );
+    if (isSuperAdmin(currentUser)) {
+      if (!all && (filterUser || filterEmail)) {
+        const orConditions: any[] = [];
+        if (filterUser) orConditions.push({ assignedToId: filterUser });
+        if (filterEmail) orConditions.push({ assignedToEmail: filterEmail.toLowerCase().trim() });
+        whereClause.OR = orConditions;
       }
+    } else if (isDepartmentAdmin(currentUser)) {
+      // Department Admin sees tasks assigned to them or created by them or belonging to their department's users
+      const deptUsers = await prisma.user.findMany({
+        select: { id: true, email: true, department: true },
+      });
+      const deptEmails = deptUsers
+        .filter((u) => canAccessDepartment(currentUser, u.department))
+        .map((u) => u.email.toLowerCase());
+      const deptIds = deptUsers
+        .filter((u) => canAccessDepartment(currentUser, u.department))
+        .map((u) => u.id);
 
-      whereClause.OR = orConditions;
+      whereClause.OR = [
+        { assignedToId: { in: deptIds } },
+        { assignedToEmail: { in: deptEmails } },
+        { assignedById: currentUser.uid },
+      ];
+    } else {
+      // Regular department member sees ONLY their own assigned or created tasks
+      const myEmail = currentUser.email.toLowerCase().trim();
+      whereClause.OR = [
+        { assignedToId: currentUser.uid },
+        { assignedToEmail: myEmail },
+        { assignedById: currentUser.uid },
+      ];
     }
 
     if (filterStatus && filterStatus !== 'ALL') {
@@ -66,7 +77,7 @@ export async function GET(req: Request) {
     return NextResponse.json(tasks);
   } catch (error: any) {
     console.error('[Tasks GET Error]:', error);
-    return NextResponse.json({ error: error.message || 'Failed to retrieve tasks.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to retrieve tasks.' }, { status: 500 });
   }
 }
 
@@ -74,12 +85,12 @@ export async function POST(req: Request) {
   try {
     await ensureSeedData();
 
-    const authResult = await verifyServerAuth(req);
-    if (!authResult.authenticated || !authResult.user) {
-      return NextResponse.json(
-        { error: authResult.error || 'Authentication required to assign tasks.' },
-        { status: authResult.statusCode || 401 }
-      );
+    const auth = await requireAuth(req);
+    if (auth.response) return auth.response;
+    const currentUser = auth.user;
+
+    if (currentUser.role === 'VIEWER') {
+      return forbiddenResponse('Forbidden: Viewers cannot create tasks.');
     }
 
     const body = await req.json().catch(() => ({}));
@@ -97,7 +108,6 @@ export async function POST(req: Request) {
       dueDate,
     } = body;
 
-    // Validation
     if (!title || !title.trim()) {
       return NextResponse.json({ error: 'Task title is required.' }, { status: 400 });
     }
@@ -107,10 +117,22 @@ export async function POST(req: Request) {
     }
 
     const cleanEmail = assignedToEmail.toLowerCase().trim();
+
+    // Non-Super Admin cannot assign tasks to users outside their own department
+    if (!isSuperAdmin(currentUser) && cleanEmail !== currentUser.email.toLowerCase().trim()) {
+      if (!isDepartmentAdmin(currentUser)) {
+        return forbiddenResponse('Forbidden: Only Super Admin or Department Admin can assign tasks to other team members.');
+      }
+      const targetUser = await prisma.user.findFirst({ where: { email: cleanEmail } });
+      if (targetUser && !canAccessDepartment(currentUser, targetUser.department)) {
+        return forbiddenResponse('Forbidden: Cannot assign tasks to members of another department.');
+      }
+    }
+
     const cleanTitle = title.trim();
     const cleanDescription = (description || '').trim();
-    const assignedById = authResult.user.uid || 'usr_aman';
-    const assignedByName = authResult.user.name || 'Super Admin';
+    const assignedById = currentUser.uid;
+    const assignedByName = currentUser.name;
     const resolvedName = assignedToName || cleanEmail.split('@')[0];
 
     // 1. Create in Prisma DB

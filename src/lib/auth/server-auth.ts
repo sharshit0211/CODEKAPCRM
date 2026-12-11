@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
 import { adminAuth } from '../firebase/admin';
-import { getUserProfile, getUserProfileByEmail } from '../firebase/firestore-service';
 import { UserProfile, UserRole } from '../types';
 
 export interface AuthVerificationResult {
@@ -10,184 +9,162 @@ export interface AuthVerificationResult {
   statusCode?: number;
 }
 
+const EXPECTED_PROJECT_ID =
+  process.env.FIREBASE_ADMIN_PROJECT_ID ||
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+  '';
+
 /**
- * Verifies Firebase ID Token from Authorization header and fetches Firestore user profile.
- * Rejects suspended / disabled accounts automatically with HTTP 403.
+ * Verifies a Firebase ID Token from the Authorization: Bearer <token> header
+ * using Firebase Admin SDK (signature, expiry, revocation, issuer, audience),
+ * then loads the authoritative user record and role from MongoDB via Prisma.
+ *
+ * Never trusts client-controlled headers (X-User-Id, X-User-Role, X-User-Email),
+ * never decodes unverified JWT payloads, and never falls back to default/admin profiles.
  */
 export async function verifyServerAuth(req: Request): Promise<AuthVerificationResult> {
   const authHeader = req.headers.get('Authorization') || req.headers.get('authorization');
-  const devUserId = req.headers.get('X-User-Id') || 'usr_aman';
 
-  let decodedUid: string | null = null;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      authenticated: false,
+      error: 'Unauthorized: Missing or malformed Authorization Bearer token.',
+      statusCode: 401,
+    };
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return {
+      authenticated: false,
+      error: 'Unauthorized: Empty authentication token.',
+      statusCode: 401,
+    };
+  }
+
+  if (!adminAuth) {
+    console.error('[ServerAuth] Firebase Admin SDK is not initialized. Failing closed.');
+    return {
+      authenticated: false,
+      error: 'Authentication service unavailable.',
+      statusCode: 500,
+    };
+  }
+
+  let decodedUid: string;
   let decodedEmail: string | null = null;
-  let decodedName: string | null = null;
 
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split('Bearer ')[1].trim();
+  try {
+    const decodedToken = await adminAuth.verifyIdToken(token, true);
 
-    if (adminAuth) {
-      try {
-        const decodedToken = await adminAuth.verifyIdToken(token);
-        decodedUid = decodedToken.uid;
-        decodedEmail = decodedToken.email || null;
-        decodedName = decodedToken.name || null;
-      } catch (err: any) {
-        console.warn('[ServerAuth] Firebase Admin verifyIdToken warning:', err?.message);
+    if (EXPECTED_PROJECT_ID) {
+      const expectedIssuer = `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`;
+      if (decodedToken.aud !== EXPECTED_PROJECT_ID || decodedToken.iss !== expectedIssuer) {
+        return {
+          authenticated: false,
+          error: 'Unauthorized: Token audience or issuer mismatch.',
+          statusCode: 401,
+        };
       }
     }
 
-    // If adminAuth not initialized or token verification threw in local dev, parse JWT payload safely
-    if (!decodedUid && token) {
-      try {
-        const parts = token.split('.');
-        if (parts.length >= 2) {
-          const payloadBase64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-          const payloadJson = Buffer.from(payloadBase64, 'base64').toString('utf-8');
-          const payload = JSON.parse(payloadJson);
-          decodedUid = payload.user_id || payload.uid || payload.sub || null;
-          decodedEmail = payload.email || null;
-          decodedName = payload.name || null;
-        }
-      } catch {}
-    }
+    decodedUid = decodedToken.uid;
+    decodedEmail = decodedToken.email ? decodedToken.email.toLowerCase().trim() : null;
+  } catch (err: any) {
+    const code = err?.code || '';
+    const isExpired =
+      code === 'auth/id-token-expired' ||
+      code === 'auth/id-token-revoked' ||
+      (err?.message || '').toLowerCase().includes('expired');
+
+    return {
+      authenticated: false,
+      error: isExpired
+        ? 'Unauthorized: Authentication token has expired or been revoked.'
+        : 'Unauthorized: Invalid authentication token.',
+      statusCode: 401,
+    };
   }
 
-  const devUserEmail = req.headers.get('X-User-Email') || req.headers.get('x-user-email');
-  const devUserRole = req.headers.get('X-User-Role') || req.headers.get('x-user-role');
-  const lookupUid = decodedUid || devUserId || 'usr_aman';
-  const lookupEmail = decodedEmail || devUserEmail || (lookupUid.includes('@') ? lookupUid : null);
-
-  let userProfile: UserProfile | null = null;
-
-  // 1. Fetch from Prisma SQLite Database first (Persistent Single Source of Truth)
   try {
     const { prisma } = await import('@/lib/prisma');
-    const conditions: any[] = [{ id: lookupUid }];
-    if (lookupEmail) conditions.push({ email: lookupEmail });
-    if (lookupUid.includes('@')) conditions.push({ email: lookupUid });
-    if (lookupUid === 'usr_aman' || devUserRole === 'ADMIN') conditions.push({ email: 'aman@codekap.com' });
+
+    const orConditions: any[] = [{ id: decodedUid }];
+    if (decodedEmail) {
+      orConditions.push({ email: decodedEmail });
+    }
 
     const dbUser = await prisma.user.findFirst({
-      where: {
-        OR: conditions,
-      },
+      where: { OR: orConditions },
     });
 
-    if (dbUser) {
-      let dept = (dbUser as any).department || 'Development';
-      let avatarToUse = dbUser.avatar || '';
-      try {
-        const emp = await prisma.employee.findFirst({
-          where: {
-            OR: [
-              { email: dbUser.email },
-              { name: dbUser.name }
-            ]
-          }
-        });
-        if (emp?.department) {
-          dept = emp.department;
-        }
-        if (!avatarToUse && emp?.avatar) {
-          avatarToUse = emp.avatar;
-        }
-      } catch {}
-
-      userProfile = {
-        uid: dbUser.id,
-        name: dbUser.name,
-        email: dbUser.email,
-        username: dbUser.email.split('@')[0],
-        role: (dbUser.role === 'ADMIN' ? 'ADMIN' : dbUser.role === 'MANAGER' ? 'MANAGER' : 'TEAM_MEMBER') as UserRole,
-        status: 'ACTIVE',
-        emailVerified: true,
-        createdAt: dbUser.createdAt.toISOString(),
-        updatedAt: dbUser.updatedAt.toISOString(),
-        avatar: avatarToUse,
-        title: dbUser.title,
-        department: dept,
+    if (!dbUser) {
+      return {
+        authenticated: false,
+        error: 'Forbidden: User account is not registered in CodeKap CRM.',
+        statusCode: 403,
       };
     }
+
+    let department = dbUser.department || 'Development';
+    let avatar = dbUser.avatar || '';
+    let employeeStatus = 'ACTIVE';
+
+    try {
+      const emp = await prisma.employee.findFirst({
+        where: { email: dbUser.email.toLowerCase().trim() },
+      });
+      if (emp) {
+        if (emp.department) department = emp.department;
+        if (!avatar && emp.avatar) avatar = emp.avatar;
+        if (emp.status) employeeStatus = emp.status;
+      }
+    } catch {
+      // Employee lookup is optional enrichment; proceed with User record
+    }
+
+    if (employeeStatus === 'INACTIVE' || employeeStatus === 'SUSPENDED' || employeeStatus === 'DISABLED') {
+      return {
+        authenticated: false,
+        error: 'Forbidden: Account is suspended or inactive.',
+        statusCode: 403,
+      };
+    }
+
+    const normalizedRole = normalizeUserRole(dbUser.role);
+
+    const userProfile: UserProfile = {
+      uid: dbUser.id,
+      name: dbUser.name,
+      email: dbUser.email,
+      username: dbUser.email.split('@')[0],
+      role: normalizedRole,
+      status: 'ACTIVE',
+      emailVerified: true,
+      createdAt: dbUser.createdAt.toISOString(),
+      updatedAt: dbUser.updatedAt.toISOString(),
+      avatar,
+      title: dbUser.title,
+      department,
+    };
+
+    return { authenticated: true, user: userProfile };
   } catch (dbErr) {
-    console.warn('[ServerAuth] DB lookup notice:', dbErr);
+    console.error('[ServerAuth] Database lookup error:', dbErr);
+    return {
+      authenticated: false,
+      error: 'Internal server error while verifying user account.',
+      statusCode: 500,
+    };
   }
+}
 
-  // 2. Try Firestore lookup if not found in Prisma DB
-  if (!userProfile) {
-    if (lookupUid) {
-      try {
-        userProfile = await getUserProfile(lookupUid);
-      } catch {}
-    }
-    if (!userProfile && lookupEmail) {
-      try {
-        userProfile = await getUserProfileByEmail(lookupEmail);
-      } catch {}
-    }
-  }
-
-  // 3. Fallback for Super Admin (Aman Sir / Harshit / SMTP User)
-  const initialAdminEmails = [
-    'aman@codekap.com',
-    'harshitsingh19622@gmail.com',
-    (process.env.INITIAL_ADMIN_EMAIL || '').toLowerCase().trim(),
-    (process.env.SMTP_USER || '').toLowerCase().trim(),
-  ].filter(Boolean);
-
-  const isAmanOrAdmin =
-    lookupUid === 'usr_aman' ||
-    lookupUid === 'usr_harshit' ||
-    devUserRole === 'ADMIN' ||
-    (lookupEmail && (
-      initialAdminEmails.includes(lookupEmail.toLowerCase().trim()) ||
-      lookupEmail.toLowerCase().includes('aman') ||
-      lookupEmail.toLowerCase().includes('harshit')
-    ));
-
-  if (!userProfile) {
-    if (isAmanOrAdmin) {
-      userProfile = {
-        uid: lookupUid || 'usr_aman',
-        name: decodedName || 'Aman Sir',
-        email: lookupEmail || 'aman@codekap.com',
-        username: lookupEmail ? lookupEmail.split('@')[0] : 'aman',
-        role: 'ADMIN',
-        status: 'ACTIVE',
-        emailVerified: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        title: 'Super Admin / Founder & CEO',
-        department: 'Administration & Management',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      };
-    } else {
-      userProfile = {
-        uid: lookupUid || `usr_${Date.now()}`,
-        name: decodedName || (lookupEmail ? lookupEmail.split('@')[0] : 'Team Member'),
-        email: lookupEmail || `${lookupUid}@codekap.com`,
-        username: lookupEmail ? lookupEmail.split('@')[0] : lookupUid.substring(0, 8),
-        role: (devUserRole as UserRole) || 'TEAM_MEMBER',
-        status: 'ACTIVE',
-        emailVerified: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        department: 'Development',
-      };
-    }
-  } else {
-    // If profile was retrieved from database, ensure any missing fields are safely populated without overwriting saved custom avatar or name
-    if (isAmanOrAdmin) {
-      if (!userProfile.role) userProfile.role = 'ADMIN';
-      if (!userProfile.title) userProfile.title = 'Super Admin / Founder & CEO';
-      if (!userProfile.department) userProfile.department = 'Administration & Management';
-    }
-  }
-
-  if (userProfile.status === 'SUSPENDED' || userProfile.status === 'DISABLED') {
-    return { authenticated: false, error: 'Forbidden: Account is suspended or disabled.', statusCode: 403 };
-  }
-
-  return { authenticated: true, user: userProfile };
+function normalizeUserRole(rawRole: string | null | undefined): UserRole {
+  const upper = (rawRole || '').toUpperCase().trim();
+  if (upper === 'ADMIN' || upper === 'SUPER_ADMIN') return 'ADMIN';
+  if (upper === 'MANAGER' || upper === 'DEPT_HEAD') return 'MANAGER';
+  if (upper === 'VIEWER') return 'VIEWER';
+  return 'TEAM_MEMBER';
 }
 
 /**
@@ -207,7 +184,7 @@ export async function verifyRolePermission(
     return {
       authenticated: false,
       user: authResult.user,
-      error: `Forbidden: Role "${userRole}" is not authorized for this operation. Required: ${allowedRoles.join(', ')}`,
+      error: `Forbidden: Insufficient permissions for this operation.`,
       statusCode: 403,
     };
   }
@@ -216,8 +193,38 @@ export async function verifyRolePermission(
 }
 
 /**
- * Shortcut helper to enforce Admin/Manager route access.
+ * Enforces Super Admin (ADMIN) only access.
+ */
+export async function verifySuperAdminAuth(req: Request): Promise<AuthVerificationResult> {
+  return verifyRolePermission(req, ['ADMIN']);
+}
+
+/**
+ * Enforces Admin / Department Manager route access.
  */
 export async function verifyAdminAuth(req: Request): Promise<AuthVerificationResult> {
   return verifyRolePermission(req, ['ADMIN', 'MANAGER']);
+}
+
+/**
+ * Convenience helper for API routes: returns either { user } or { response: NextResponse }.
+ */
+export async function requireAuth(
+  req: Request,
+  allowedRoles?: UserRole[]
+): Promise<{ user: UserProfile; response?: never } | { user?: never; response: NextResponse }> {
+  const result = allowedRoles
+    ? await verifyRolePermission(req, allowedRoles)
+    : await verifyServerAuth(req);
+
+  if (!result.authenticated || !result.user) {
+    return {
+      response: NextResponse.json(
+        { error: result.error || 'Unauthorized' },
+        { status: result.statusCode || 401 }
+      ),
+    };
+  }
+
+  return { user: result.user };
 }

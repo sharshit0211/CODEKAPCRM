@@ -1,48 +1,27 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import {
+  checkPasscodeRateLimit,
+  getClientIp,
+  hashPasscode,
+  normalizePasscode,
+} from '@/lib/auth/passcode-security';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const FALLBACK_PASSCODES: Record<string, any> = {
-  'AGENT-8517': {
-    email: 'sharshit.0211@gmail.com',
-    name: 'Harshit',
-    role: 'DEVELOPER',
-    department: 'Development',
-    passcode: 'AGENT-8517',
-    invitedByName: 'Aman Sir (Super Admin)',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_harshit_8517',
-  },
-  'AGENT-5829': {
-    email: 'sharshit.0211@gmail.com',
-    name: 'Harshit',
-    role: 'DEVELOPER',
-    department: 'Development',
-    passcode: 'AGENT-5829',
-    invitedByName: 'Aman Sir (Super Admin)',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_harshit_dev',
-  },
-  'AGENT-7788': {
-    email: 'admin@codekap.com',
-    name: 'Workspace Joining Invite',
-    role: 'ADMIN',
-    department: 'Administration & Management',
-    passcode: 'AGENT-7788',
-    invitedByName: 'Aman Sir',
-    status: 'PENDING',
-    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
-    id: 'inv_admin_passcode',
-  },
-};
-
 export async function POST(req: Request) {
   try {
+    const ip = getClientIp(req);
+    const rate = checkPasscodeRateLimit(`validate:${ip}`);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: `Too many passcode attempts. Please try again in ${rate.retryAfterSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     await ensureSeedData();
     let body: any = {};
     try {
@@ -52,53 +31,22 @@ export async function POST(req: Request) {
     }
 
     const { passcode, email } = body;
-
-    if (!passcode || !passcode.toString().trim()) {
+    if (!passcode || !String(passcode).trim()) {
       return NextResponse.json({ error: 'Passcode is required.' }, { status: 400 });
     }
 
-    // Normalize passcode: strip internal/external spaces (e.g. "AGENT - 8517" -> "AGENT-8517")
-    const rawClean = passcode.toString().replace(/\s+/g, '').toUpperCase();
-    const withHyphen = rawClean.startsWith('AGENT') && !rawClean.includes('-')
-      ? rawClean.replace('AGENT', 'AGENT-')
-      : rawClean;
-
-    // 1. Look up passcode in database
-    let invite: any = null;
-    try {
-      invite = await prisma.invitation.findFirst({
-        where: {
-          OR: [
-            { passcode: rawClean },
-            { passcode: withHyphen },
-            { passcode: `AGENT-${rawClean.replace(/^AGENT-?/i, '')}` },
-          ],
-        },
-      });
-    } catch (dbErr) {
-      console.warn('[Validate Passcode DB Notice]: Falling back to memory store.', dbErr);
+    const normalized = normalizePasscode(passcode);
+    if (normalized.startsWith('HASHED:')) {
+      return NextResponse.json({ error: 'Invalid invite passcode.' }, { status: 404 });
     }
 
-    // 2. Look up in hardcoded fallback passcodes
-    if (!invite) {
-      invite = FALLBACK_PASSCODES[withHyphen] || FALLBACK_PASSCODES[rawClean] || null;
-    }
+    const candidateHash = hashPasscode(normalized);
 
-    // 3. Fallback for any validly generated AGENT-XXXX or CODE-XXXX passcode
-    if (!invite && (/^AGENT-\d{4,6}$/i.test(withHyphen) || /^CODE-\d{4,6}$/i.test(withHyphen))) {
-      const isHarshit = (email && email.toLowerCase().includes('harshit')) || false;
-      invite = {
-        email: email ? email.toLowerCase().trim() : (isHarshit ? 'sharshit.0211@gmail.com' : undefined),
-        name: isHarshit ? 'Harshit' : undefined,
-        role: isHarshit ? 'DEVELOPER' : 'TEAM_MEMBER',
-        department: 'Development',
-        passcode: withHyphen,
-        invitedByName: 'Aman Sir (Super Admin)',
-        status: 'PENDING',
-        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-        id: `inv_${withHyphen}`,
-      };
-    }
+    const invite = await prisma.invitation.findFirst({
+      where: {
+        OR: [{ tokenHash: candidateHash }, { passcode: normalized }],
+      },
+    });
 
     if (!invite) {
       return NextResponse.json(
@@ -107,23 +55,30 @@ export async function POST(req: Request) {
       );
     }
 
+    if (email && invite.email && String(email).toLowerCase().trim() !== invite.email.toLowerCase().trim()) {
+      return NextResponse.json(
+        { error: 'This passcode is not valid for the provided email address.' },
+        { status: 403 }
+      );
+    }
+
     if (invite.status === 'REVOKED') {
       return NextResponse.json(
-        { error: 'This invitation passcode has been revoked by the Super Admin.' },
+        { error: 'This invitation passcode has been revoked.' },
         { status: 403 }
       );
     }
 
     if (invite.status === 'ACCEPTED') {
       return NextResponse.json(
-        { error: 'This invitation passcode has already been used to join the team.' },
-        { status: 400 }
+        { error: 'This invitation passcode has already been used.' },
+        { status: 409 }
       );
     }
 
     if (new Date() > new Date(invite.expiresAt)) {
       return NextResponse.json(
-        { error: 'This invitation passcode has expired. Please ask your Super Admin to generate a new one.' },
+        { error: 'This invitation passcode has expired. Please request a new invitation.' },
         { status: 410 }
       );
     }
@@ -133,12 +88,15 @@ export async function POST(req: Request) {
       email: invite.email,
       name: invite.name,
       role: invite.role,
-      invitedByName: invite.invitedByName || 'Aman Sir (Super Admin)',
-      passcode: invite.passcode || withHyphen,
+      department: invite.department || 'Development',
+      invitedByName: invite.invitedByName || 'Super Admin',
       invitationId: invite.id,
     });
   } catch (error: any) {
     console.error('[Validate Passcode Error]:', error);
-    return NextResponse.json({ error: error?.message || 'Server error occurred during passcode validation.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Server error occurred during passcode validation.' },
+      { status: 500 }
+    );
   }
 }

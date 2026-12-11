@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -14,6 +15,13 @@ GST: GST charged as applicable or exempt export.
 Currency: All amounts are quoted and payable in INR (₹), unless specified otherwise.`;
 
 export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read'),
+    'Forbidden: Finance or Super Admin access required to view invoices.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
 
@@ -82,6 +90,13 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required to create invoices.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();

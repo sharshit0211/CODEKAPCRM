@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import nodemailer from 'nodemailer';
-import { formatINR } from '@/lib/invoice-utils';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -10,6 +10,12 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin access required to email Purchase Orders.'
+  );
+  if (auth.response) return auth.response;
   try {
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
@@ -27,8 +33,14 @@ export async function POST(
       return NextResponse.json({ error: 'Vendor email address is required' }, { status: 400 });
     }
 
-    const smtpUser = process.env.SMTP_USER || 'harshitsingh19622@gmail.com';
-    const smtpPass = process.env.SMTP_PASS || 'gbvqcaojszvhuvei';
+    const smtpUser = process.env.SMTP_USER;
+    const smtpPass = process.env.SMTP_PASS;
+    if (!smtpUser || !smtpPass) {
+      return NextResponse.json(
+        { error: 'SMTP email service is not configured on the server.' },
+        { status: 500 }
+      );
+    }
     const emailFrom = `"CodeKaps Procurement" <${smtpUser}>`;
 
     let items: any[] = [];

@@ -1,11 +1,22 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  canAccessProject,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+} from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const projects = await prisma.project.findMany({
@@ -13,87 +24,60 @@ export async function GET(req: Request) {
       orderBy: { createdAt: 'desc' },
     });
 
-    if (projects.length === 0) {
-      return NextResponse.json([
-        {
-          id: 'proj_01',
-          projectCode: 'CK-PRJ-2001',
-          name: 'Jeevansphere Eye Care Platform & Portal',
-          clientName: 'Jeevansphere',
-          service: 'Custom Next.js Web App',
-          department: 'Development',
-          managerName: 'Harshit Singh',
-          startDate: '2026-08-01',
-          deadline: '2026-09-15',
-          progress: 65,
-          health: 'ON_TRACK',
-          status: 'ACTIVE',
-          description: 'Purpose-driven medical consultation portal with patient booking, doctor dashboard and automated SMS alerts.',
-          billingTotal: 350000,
-          billingPaid: 200000,
-          gitRepoUrl: 'https://github.com/harshito0/AIMarketing',
-          liveUrl: 'http://jeevansphere.com/',
-          milestones: [
-            { id: 'm1', title: 'Phase 1: SRS & Database Schema', status: 'COMPLETED' },
-            { id: 'm2', title: 'Phase 2: Next.js Frontend & API Hub', status: 'IN_PROGRESS' },
-            { id: 'm3', title: 'Phase 3: Production Deployment & QA', status: 'PENDING' },
-          ],
-        },
-        {
-          id: 'proj_02',
-          projectCode: 'CK-PRJ-2002',
-          name: 'Jeevansphere Performance Marketing & Meta Reels',
-          clientName: 'Jeevansphere',
-          service: 'Digital Marketing & Ads',
-          department: 'Digital Marketing',
-          managerName: 'Pooja Sharma',
-          startDate: '2026-08-10',
-          deadline: '2026-09-30',
-          progress: 45,
-          health: 'ON_TRACK',
-          status: 'ACTIVE',
-          description: 'High-converting consultation booking campaign targeting Delhi NCR across Google Search and Instagram Reels.',
-          billingTotal: 120000,
-          billingPaid: 80000,
-          milestones: [
-            { id: 'm4', title: 'Creative Storyboard & Visual Assets', status: 'COMPLETED' },
-            { id: 'm5', title: 'Campaign Setup & Pixel Tracking', status: 'IN_PROGRESS' },
-            { id: 'm6', title: 'Weekly Optimization & ROAS Scaling', status: 'PENDING' },
-          ],
-        },
-      ]);
-    }
+    const visibleProjects = projects.filter((proj) =>
+      canAccessProject(auth.user, proj, 'read')
+    );
 
-    return NextResponse.json(projects);
+    return NextResponse.json(visibleProjects);
   } catch (error: any) {
     console.error('[Projects GET Error]:', error);
-    return NextResponse.json([]);
+    return NextResponse.json({ error: 'Failed to load projects.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
-    const { name, clientName, service, department = 'Development', managerName, startDate, deadline, description, billingTotal = 0 } = body;
+    const {
+      name,
+      clientName,
+      service,
+      department = 'Development',
+      managerName,
+      startDate,
+      deadline,
+      description,
+      billingTotal = 0,
+    } = body;
+
+    const allowed =
+      isSuperAdmin(auth.user) ||
+      (isDepartmentAdmin(auth.user) && canAccessDepartment(auth.user, department));
+
+    if (!allowed) {
+      return forbiddenResponse('Forbidden: Only Super Admin or the Department Admin can create projects for this department.');
+    }
 
     if (!name || !clientName) {
       return NextResponse.json({ error: 'Project name and client are required.' }, { status: 400 });
     }
 
-    // Find or create client
-    let client = await prisma.client.findFirst({ where: { name: clientName } });
+    let client = await prisma.client.findFirst({ where: { name: String(clientName).trim() } });
     if (!client) {
       client = await prisma.client.create({
         data: {
-          name: clientName.trim(),
-          businessName: clientName.trim(),
+          name: String(clientName).trim(),
+          businessName: String(clientName).trim(),
           website: 'https://codekap.com',
           industry: 'Technology',
           country: 'India',
           province: 'Delhi',
           city: 'New Delhi',
-          contactName: clientName.trim(),
+          contactName: String(clientName).trim(),
           contactEmail: 'client@codekap.com',
           description: description || 'Client created from project wizard',
           brandTone: 'Professional',
@@ -108,26 +92,27 @@ export async function POST(req: Request) {
     const newProject = await prisma.project.create({
       data: {
         projectCode,
-        name: name.trim(),
+        name: String(name).trim(),
         clientId: client.id,
         clientName: client.name,
         service: service || 'Custom Development',
-        department,
-        managerName: managerName || 'Aman Sir',
+        department: String(department).trim(),
+        managerId: auth.user.uid,
+        managerName: managerName || auth.user.name,
         startDate: startDate || new Date().toISOString().split('T')[0],
         deadline: deadline || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
         progress: 10,
         health: 'ON_TRACK',
         status: 'ACTIVE',
-        description: description?.trim() || '',
+        description: description ? String(description).trim() : '',
         billingTotal: Number(billingTotal) || 0,
         billingPaid: 0,
       },
     });
 
-    return NextResponse.json(newProject);
+    return NextResponse.json(newProject, { status: 201 });
   } catch (error: any) {
     console.error('[Projects POST Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create project.' }, { status: 500 });
   }
 }

@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessFinance, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read'),
+    'Forbidden: Finance or Super Admin access required.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await params;
@@ -28,6 +36,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await params;
@@ -109,6 +124,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write'),
+    'Forbidden: Finance or Super Admin write access required.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await params;

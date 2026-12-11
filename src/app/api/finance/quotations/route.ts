@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { canAccessDepartment, canAccessFinance, isDepartmentAdmin, requirePermission } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -15,6 +16,13 @@ const DEFAULT_TERMS = `1. Monthly services are billed in advance per cycle.
 6. Reports & reviews will be shared weekly.`;
 
 export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'read') || canAccessDepartment(u, 'SALES'),
+    'Forbidden: Finance or Sales access required to view quotations.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
 
@@ -83,6 +91,13 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => canAccessFinance(u, 'write') || (isDepartmentAdmin(u) && canAccessDepartment(u, 'SALES')),
+    'Forbidden: Finance or Sales Admin access required to create quotations.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();

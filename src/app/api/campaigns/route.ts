@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../lib/prisma';
 import { ensureSeedData } from '../../../lib/seed';
+import { canAccessDepartment, isFinanceUser, isSuperAdmin, requirePermission } from '../../../lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING') || isFinanceUser(u),
+    'Forbidden: Marketing, Finance, or Admin access required to view campaigns.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const campaigns = await prisma.campaign.findMany({
@@ -55,6 +63,13 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'),
+    'Forbidden: Marketing or Admin access required to create campaigns.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const brief = await req.json();
