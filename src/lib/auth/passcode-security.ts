@@ -1,9 +1,16 @@
 import crypto from 'crypto';
 
-const PASSCODE_SECRET =
-  process.env.PASSCODE_HASH_SECRET ||
-  process.env.FIREBASE_ADMIN_PRIVATE_KEY ||
-  'codekap-crm-passcode-hmac-secret-v1';
+/**
+ * Resolves the HMAC secret used for passcode hashing.
+ * Fails closed if PASSCODE_HASH_SECRET is missing or too weak.
+ */
+function getPasscodeSecret(): string {
+  const secret = (process.env.PASSCODE_HASH_SECRET || '').trim();
+  if (!secret || secret.length < 16) {
+    throw new Error('Server configuration error: PASSCODE_HASH_SECRET must be set (minimum 16 characters).');
+  }
+  return secret;
+}
 
 export function normalizePasscode(raw: string): string {
   const clean = (raw || '').toString().replace(/\s+/g, '').toUpperCase();
@@ -19,17 +26,19 @@ export function generateCryptographicPasscode(): string {
 }
 
 export function hashPasscode(normalizedPasscode: string): string {
+  const secret = getPasscodeSecret();
   return crypto
-    .createHmac('sha256', PASSCODE_SECRET)
+    .createHmac('sha256', secret)
     .update(normalizedPasscode)
     .digest('hex');
 }
 
 export function verifyPasscodeHash(normalizedPasscode: string, storedHash: string): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
   const candidate = hashPasscode(normalizedPasscode);
   const a = Buffer.from(candidate, 'hex');
   const b = Buffer.from(storedHash, 'hex');
-  if (a.length !== b.length) return false;
+  if (a.length === 0 || a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
 

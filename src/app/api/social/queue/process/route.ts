@@ -2,6 +2,21 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
 import { publishToInstagram, publishToFacebook } from '@/lib/social/meta-service';
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
+
+async function authorizeQueueTrigger(req: Request) {
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = req.headers.get('Authorization') || req.headers.get('authorization');
+  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+    return null;
+  }
+  const auth = await requirePermission(
+    req,
+    (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'),
+    'Forbidden: Marketing, Admin, or valid CRON_SECRET required.'
+  );
+  return auth.response || null;
+}
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -195,22 +210,28 @@ async function processPublishingQueue() {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  const denied = await authorizeQueueTrigger(req);
+  if (denied) return denied;
+
   try {
     const result = await processPublishingQueue();
     return NextResponse.json({ success: true, ...result });
   } catch (error: any) {
     console.error('[API Social Queue Process GET Error]:', error);
-    return NextResponse.json({ error: error.message || 'Queue processing failed' }, { status: 500 });
+    return NextResponse.json({ error: 'Queue processing failed' }, { status: 500 });
   }
 }
 
-export async function POST() {
+export async function POST(req: Request) {
+  const denied = await authorizeQueueTrigger(req);
+  if (denied) return denied;
+
   try {
     const result = await processPublishingQueue();
     return NextResponse.json({ success: true, ...result });
   } catch (error: any) {
     console.error('[API Social Queue Process POST Error]:', error);
-    return NextResponse.json({ error: error.message || 'Queue processing failed' }, { status: 500 });
+    return NextResponse.json({ error: 'Queue processing failed' }, { status: 500 });
   }
 }

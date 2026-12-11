@@ -1,17 +1,28 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessFinance,
+  canAccessProject,
+  isSuperAdmin,
+} from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
+    const currentUser = auth.user;
+    const allowFinance = isSuperAdmin(currentUser) || canAccessFinance(currentUser, 'read');
+    const allowSuper = isSuperAdmin(currentUser);
 
-    const { searchParams } = new URL(req.url);
-    const userId = searchParams.get('userId') || '';
-    const userEmail = searchParams.get('userEmail') || '';
+    const userId = currentUser.uid;
+    const userEmail = currentUser.email.toLowerCase().trim();
 
     // Parallel fetch real database metrics
     const [
@@ -69,12 +80,16 @@ export async function GET(req: Request) {
         : Promise.resolve([]),
     ]);
 
-    // Real financial calculations (0 if empty database)
-    const totalRevenue = invoices.reduce((acc, inv) => acc + (inv.totalAmount || 0), 0);
-    const totalCollected = invoices.reduce((acc, inv) => acc + (inv.amountPaid || 0), 0);
-    const totalOutstanding = invoices.reduce((acc, inv) => acc + (inv.balanceDue || 0), 0);
-    const totalExpenses = expenses.reduce((acc, exp) => acc + (exp.amount || 0), 0);
-    const operatingSurplus = totalRevenue - totalExpenses;
+    // Financial calculations only exposed to Super Admin / Finance
+    const totalRevenue = allowFinance ? invoices.reduce((acc, inv) => acc + (inv.totalAmount || 0), 0) : 0;
+    const totalCollected = allowFinance ? invoices.reduce((acc, inv) => acc + (inv.amountPaid || 0), 0) : 0;
+    const totalOutstanding = allowFinance ? invoices.reduce((acc, inv) => acc + (inv.balanceDue || 0), 0) : 0;
+    const totalExpenses = allowFinance ? expenses.reduce((acc, exp) => acc + (exp.amount || 0), 0) : 0;
+    const operatingSurplus = allowFinance ? totalRevenue - totalExpenses : 0;
+
+    const visibleProjects = recentProjects.filter((p: any) =>
+      canAccessProject(currentUser, p, 'read')
+    );
 
     // Member specific calculations
     const myPendingTasksCount = myTasks.filter((t: any) => t.status !== 'COMPLETED' && t.status !== 'CANCELLED').length;
@@ -82,20 +97,19 @@ export async function GET(req: Request) {
     const myTotalHoursLogged = myWorkLogs.reduce((acc: number, log: any) => acc + (log.timeSpentHours || 0), 0);
 
     return NextResponse.json({
-      // Executive Owner Metrics
       revenue: totalRevenue,
       collections: totalCollected,
       outstanding: totalOutstanding,
       expenses: totalExpenses,
       operatingSurplus,
-      activeProjects: activeProjectsCount,
-      openLeads: openLeadsCount,
-      wonDeals: wonLeadsCount,
-      pendingTasks: pendingTasksCount,
-      teamSize: allEmployeesCount,
-      recentProjects,
-      recentTasks,
-      recentLogs,
+      activeProjects: allowSuper ? activeProjectsCount : visibleProjects.length,
+      openLeads: allowSuper ? openLeadsCount : 0,
+      wonDeals: allowSuper ? wonLeadsCount : 0,
+      pendingTasks: allowSuper ? pendingTasksCount : myPendingTasksCount,
+      teamSize: allowSuper ? allEmployeesCount : 0,
+      recentProjects: visibleProjects,
+      recentTasks: allowSuper ? recentTasks : myTasks,
+      recentLogs: allowSuper ? recentLogs : [],
       recentSops,
       // Team Member Metrics
       myTasks,

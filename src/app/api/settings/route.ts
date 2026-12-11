@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../lib/prisma';
+import { requireAuth } from '../../../lib/auth/server-auth';
+import { isSuperAdmin, requirePermission } from '../../../lib/auth/rbac';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     let settings = await prisma.aISetting.findUnique({ where: { id: 'default' } });
     if (!settings) {
@@ -14,17 +19,25 @@ export async function GET() {
           imageProvider: 'OpenAI',
           videoProvider: 'Gemini',
           validationProvider: 'Gemini',
-          demoMode: true,
+          demoMode: false,
         },
       });
     }
     return NextResponse.json(settings);
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Settings GET Error]:', error);
+    return NextResponse.json({ error: 'Failed to load settings.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(
+    req,
+    isSuperAdmin,
+    'Forbidden: Only Super Admin can modify AI system settings.'
+  );
+  if (auth.response) return auth.response;
+
   try {
     const data = await req.json();
 
@@ -47,20 +60,23 @@ export async function POST(req: Request) {
         imageProvider: data.imageProvider || 'OpenAI',
         videoProvider: data.videoProvider || 'Gemini',
         validationProvider: data.validationProvider || 'Gemini',
-        demoMode: data.demoMode ?? true,
+        demoMode: data.demoMode ?? false,
       },
     });
 
     await prisma.auditLog.create({
       data: {
+        userId: auth.user.uid,
+        userName: auth.user.name,
         action: 'Updated AI Model Router Settings',
         status: 'SUCCESS',
-        details: `Strategy: ${updated.strategyProvider}, Research: ${updated.researchProvider}, Copy: ${updated.copyProvider}, DEMO_MODE: ${updated.demoMode}`,
+        details: `Strategy: ${updated.strategyProvider}, Research: ${updated.researchProvider}, Copy: ${updated.copyProvider}`,
       },
     });
 
     return NextResponse.json(updated);
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Settings POST Error]:', error);
+    return NextResponse.json({ error: 'Failed to update settings.' }, { status: 500 });
   }
 }

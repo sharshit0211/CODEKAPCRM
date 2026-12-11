@@ -1,7 +1,10 @@
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 import { NextResponse } from 'next/server';
 import { orchestrator } from '../../../../lib/ai/orchestrator';
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(req, (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'), 'Forbidden: Marketing or Admin access required.');
+  if (auth.response) return auth.response;
   try {
     const { campaignId } = await req.json();
 

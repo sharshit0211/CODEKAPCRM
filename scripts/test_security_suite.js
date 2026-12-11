@@ -1,11 +1,13 @@
 const assert = require('assert');
 const path = require('path');
 const crypto = require('crypto');
+const fs = require('fs');
 
 require('dotenv').config({ path: path.join(process.cwd(), '.env.local') });
 require('dotenv').config({ path: path.join(process.cwd(), '.env') });
 
 const { PrismaClient } = require('@prisma/client');
+const { readSqliteBackup } = require('./sqlite_reader');
 const prisma = new PrismaClient();
 
 async function runTests() {
@@ -23,9 +25,9 @@ async function runTests() {
     }
   }
 
-  const baseUrl = process.env.TEST_BASE_URL || 'http://127.0.0.1:3011';
+  const baseUrl = process.env.TEST_BASE_URL || 'http://127.0.0.1:3012';
 
-  // 1. Unauthenticated API requests -> 401
+  // 1. Unauthenticated API requests -> 401 across ALL protected domains
   const protectedEndpoints = [
     ['GET', '/api/admin/users'],
     ['GET', '/api/admin/invitations'],
@@ -33,6 +35,7 @@ async function runTests() {
     ['POST', '/api/admin/emergency-stop'],
     ['GET', '/api/users'],
     ['GET', '/api/employees'],
+    ['GET', '/api/employees/ck_emp_001'],
     ['GET', '/api/departments'],
     ['POST', '/api/departments'],
     ['GET', '/api/projects'],
@@ -46,6 +49,24 @@ async function runTests() {
     ['GET', '/api/finance/invoices'],
     ['GET', '/api/finance/quotations'],
     ['GET', '/api/finance/expenses'],
+    ['GET', '/api/work-logs'],
+    ['POST', '/api/work-logs'],
+    ['GET', '/api/audit-logs'],
+    ['GET', '/api/dashboard/overview'],
+    ['GET', '/api/settings'],
+    ['POST', '/api/settings'],
+    ['GET', '/api/calendar'],
+    ['GET', '/api/sop'],
+    ['GET', '/api/agent-runs'],
+    ['POST', '/api/ai/run-pipeline'],
+    ['POST', '/api/ai/test'],
+    ['GET', '/api/creatives'],
+    ['GET', '/api/auth/google-ads/connect'],
+    ['GET', '/api/integrations/google-ads/accounts'],
+    ['GET', '/api/integrations/meta/accounts'],
+    ['GET', '/api/social/music'],
+    ['GET', '/api/social/queue/process'],
+    ['POST', '/api/invitations/accept-passcode'],
   ];
 
   for (const [method, endpoint] of protectedEndpoints) {
@@ -111,7 +132,39 @@ async function runTests() {
     assert.strictEqual(lastStatus, 429, `Expected 429 rate limit, got ${lastStatus}`);
   });
 
-  // 6. MongoDB Atlas data preservation checks
+  // 6. Hardcoded passcode & fake runtime data removal check
+  await test('Hardcoded passcodes and fake runtime data removed from seed/work-logs/admin-team', async () => {
+    const seedSrc = fs.readFileSync('src/lib/seed.ts', 'utf8');
+    assert(!seedSrc.includes('AGENT-7788'), 'AGENT-7788 still in seed.ts');
+    assert(!seedSrc.includes('AGENT-8517'), 'AGENT-8517 still in seed.ts');
+    assert(!seedSrc.includes('AGENT-5829'), 'AGENT-5829 still in seed.ts');
+
+    const workLogsSrc = fs.readFileSync('src/app/api/work-logs/route.ts', 'utf8');
+    assert(!workLogsSrc.includes('log_01'), 'Fake log_01 still in work-logs/route.ts');
+
+    const adminTeamSrc = fs.readFileSync('src/app/admin/team/page.tsx', 'utf8');
+    assert(!adminTeamSrc.includes('DEFAULT_INVITATIONS'), 'DEFAULT_INVITATIONS still in admin/team/page.tsx');
+
+    const passcodeSecSrc = fs.readFileSync('src/lib/auth/passcode-security.ts', 'utf8');
+    assert(!passcodeSecSrc.includes('codekap-crm-passcode-hmac-secret-v1'), 'Hardcoded secret fallback still present');
+  });
+
+  // 7. WorkLog empty-state verification in MongoDB Atlas
+  await test('WorkLog collection empty-state check in Atlas', async () => {
+    const count = await prisma.workLog.count();
+    assert.strictEqual(count, 0, `Expected 0 workLogs in Atlas, got ${count}`);
+  });
+
+  // 8. Independent SQLite vs MongoDB Atlas comparison
+  await test('Independent SQLite backup matches Atlas without missing records', async () => {
+    const sqlite = readSqliteBackup();
+    assert(sqlite.available, 'SQLite backup should be readable');
+    const sqliteInvCount = (sqlite.tables.Invoice || []).length;
+    const atlasInvCount = await prisma.invoice.count();
+    assert(atlasInvCount >= sqliteInvCount, 'Atlas should have at least all SQLite invoices');
+  });
+
+  // 9. MongoDB Atlas data preservation checks
   await test('Atlas preserves Invoice INV0002 (Jeevansphere Technologies, Rs. 17700)', async () => {
     const inv = await prisma.invoice.findFirst({ where: { invoiceNumber: 'INV0002' } });
     assert(inv, 'INV0002 missing');
@@ -126,9 +179,10 @@ async function runTests() {
     assert.strictEqual(po.grandTotal, 63956);
   });
 
-  // 7. Atomic single-use invitation claim on MongoDB Atlas
+  // 10. Atomic single-use invitation claim on MongoDB Atlas
   await test('Atomic single-use invitation claim prevents concurrent reuse on Atlas', async () => {
-    const secret = process.env.PASSCODE_HASH_SECRET || process.env.FIREBASE_ADMIN_PRIVATE_KEY || 'codekap-crm-passcode-hmac-secret-v1';
+    const secret = process.env.PASSCODE_HASH_SECRET;
+    assert(secret && secret.length >= 16, 'PASSCODE_HASH_SECRET must be configured');
     const rawCode = `AGENT-${crypto.randomInt(100000, 999999)}`;
     const hash = crypto.createHmac('sha256', secret).update(rawCode).digest('hex');
     const tempInv = await prisma.invitation.create({

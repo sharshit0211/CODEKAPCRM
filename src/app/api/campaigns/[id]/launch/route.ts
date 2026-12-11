@@ -1,8 +1,11 @@
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { googleAdsExecutionService } from '@/lib/google-ads/client';
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requirePermission(req, (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'), 'Forbidden: Marketing or Admin access required.');
+  if (auth.response) return auth.response;
   try {
     const { id: campaignId } = await params;
     const body = await req.json();

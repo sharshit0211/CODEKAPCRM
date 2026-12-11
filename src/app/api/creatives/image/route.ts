@@ -1,7 +1,10 @@
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 import { NextResponse } from 'next/server';
 import { imageGenerationService } from '@/lib/services/media/image-generation.service';
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(req, (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'), 'Forbidden: Marketing or Admin access required.');
+  if (auth.response) return auth.response;
   try {
     const body = await req.json();
     const { campaignId, prompt, aspectRatio, provider, quality } = body;

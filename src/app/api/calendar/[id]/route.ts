@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import { forbiddenResponse } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const { id } = await params;
@@ -24,6 +29,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+  if (auth.user.role === 'VIEWER') {
+    return forbiddenResponse('Forbidden: Viewers cannot modify calendar events.');
+  }
+
   try {
     await ensureSeedData();
     const { id } = await params;
@@ -60,6 +71,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+  if (auth.user.role === 'VIEWER') {
+    return forbiddenResponse('Forbidden: Viewers cannot delete calendar events.');
+  }
+
   try {
     await ensureSeedData();
     const { id } = await params;

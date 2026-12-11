@@ -29,7 +29,8 @@ interface InvitationItem {
   email: string;
   name?: string;
   role: string;
-  passcode: string;
+  department?: string;
+  passcodeMasked?: string;
   status: string;
   message?: string;
   invitedBy?: string;
@@ -40,77 +41,9 @@ interface InvitationItem {
 
 export default function AdminTeamPage() {
   const { getIdToken, user: authUser, profile } = useAuth();
-  const DEFAULT_USERS: UserProfile[] = [
-    {
-      uid: 'usr_aman',
-      name: 'Aman Sir',
-      email: 'aman@codekap.com',
-      username: 'aman',
-      role: 'ADMIN',
-      status: 'ACTIVE',
-      emailVerified: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      title: 'Super Admin / Founder & CEO',
-    },
-  ];
 
-  const DEFAULT_INVITATIONS: InvitationItem[] = [
-    {
-      id: 'inv_harshit_8517',
-      email: 'sharshit.0211@gmail.com',
-      name: 'Harshit Singh',
-      role: 'DEVELOPER',
-      passcode: 'AGENT-8517',
-      status: 'PENDING',
-      invitedBy: 'usr_aman',
-      invitedByName: 'Aman Sir (Super Admin)',
-      message: 'Welcome to CodeKap OS workspace! Use this passcode to register and activate your account.',
-      expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: 'inv_harshit_dev',
-      email: 'sharshit.0211@gmail.com',
-      name: 'Harshit',
-      role: 'DEVELOPER',
-      passcode: 'AGENT-5829',
-      status: 'PENDING',
-      invitedBy: 'usr_aman',
-      invitedByName: 'Aman Sir (Super Admin)',
-      message: 'Welcome to CodeKap OS workspace! Use this passcode to register and activate your account.',
-      expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: 'inv_admin_passcode',
-      email: 'admin@codekap.com',
-      name: 'Workspace Joining Invite',
-      role: 'ADMIN',
-      passcode: 'AGENT-7788',
-      status: 'PENDING',
-      invitedBy: 'usr_aman',
-      invitedByName: 'Aman Sir',
-      message: 'Official joining passcode for Codekap marketing workspace.',
-      expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date().toISOString(),
-    },
-  ];
-
-  const [users, setUsers] = useState<UserProfile[]>(DEFAULT_USERS);
-  const [invitations, setInvitations] = useState<InvitationItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('codekap_cached_invitations');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch {}
-    }
-    return DEFAULT_INVITATIONS;
-  });
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [invitations, setInvitations] = useState<InvitationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
@@ -145,14 +78,7 @@ export default function AdminTeamPage() {
 
   const getAuthHeaders = async (includeJson = false): Promise<Record<string, string>> => {
     const token = await getIdToken();
-    const effectiveUserId = authUser?.uid || profile?.uid || 'usr_aman';
-    const effectiveUserEmail = authUser?.email || profile?.email || 'aman@codekap.com';
-    const effectiveRole = 'ADMIN';
-    const headers: Record<string, string> = {
-      'X-User-Id': effectiveUserId,
-      'X-User-Email': effectiveUserEmail,
-      'X-User-Role': effectiveRole,
-    };
+    const headers: Record<string, string> = {};
     if (includeJson) {
       headers['Content-Type'] = 'application/json';
     }
@@ -179,8 +105,10 @@ export default function AdminTeamPage() {
         usersJson = text ? JSON.parse(text) : null;
       } catch {}
 
-      if (usersRes.ok && usersJson && Array.isArray(usersJson) && usersJson.length > 0) {
+      if (usersRes.ok && Array.isArray(usersJson)) {
         setUsers(usersJson);
+      } else if (!usersRes.ok && usersJson?.error) {
+        setError(usersJson.error);
       }
 
       let invJson: any = null;
@@ -189,37 +117,14 @@ export default function AdminTeamPage() {
         invJson = text ? JSON.parse(text) : null;
       } catch {}
 
-      if (invRes.ok && invJson && Array.isArray(invJson) && invJson.length > 0) {
+      if (invRes.ok && Array.isArray(invJson)) {
         setInvitations(invJson);
-        try {
-          localStorage.setItem('codekap_cached_invitations', JSON.stringify(invJson));
-        } catch {}
-      } else {
-        // Fallback to localStorage cache or DEFAULT_INVITATIONS if server returned empty or error
-        let loaded = false;
-        try {
-          const cached = localStorage.getItem('codekap_cached_invitations');
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setInvitations(parsed);
-              loaded = true;
-            }
-          }
-        } catch {}
-        if (!loaded) {
-          setInvitations(DEFAULT_INVITATIONS);
-        }
+      } else if (!invRes.ok && invJson?.error) {
+        setError(invJson.error);
       }
     } catch (err: any) {
-      console.warn('[AdminTeamPage fetchData note]: Using local fallback', err);
-      try {
-        const cached = localStorage.getItem('codekap_cached_invitations');
-        if (cached) setInvitations(JSON.parse(cached));
-        else setInvitations(DEFAULT_INVITATIONS);
-      } catch {
-        setInvitations(DEFAULT_INVITATIONS);
-      }
+      console.error('[AdminTeamPage fetchData error]:', err);
+      setError(err?.message || 'Failed to load team and invitations from server.');
     } finally {
       setLoading(false);
     }
@@ -237,22 +142,6 @@ export default function AdminTeamPage() {
     setError('');
     setSuccessMessage('');
 
-    const targetPasscode = customPasscode.trim().toUpperCase() || `AGENT-${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const fallbackInvite: InvitationItem = {
-      id: `inv_${Date.now()}`,
-      email: inviteEmail.trim().toLowerCase(),
-      name: inviteName.trim() || undefined,
-      role: inviteRole,
-      passcode: targetPasscode,
-      message: inviteMessage.trim() || undefined,
-      status: 'PENDING',
-      invitedBy: authUser?.uid || profile?.uid || 'usr_aman',
-      invitedByName: profile?.name || authUser?.displayName || 'Aman Sir',
-      expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date().toISOString(),
-    };
-
     try {
       const headers = await getAuthHeaders(true);
 
@@ -263,7 +152,6 @@ export default function AdminTeamPage() {
           email: inviteEmail.trim(),
           name: inviteName.trim() || undefined,
           role: inviteRole,
-          customPasscode: customPasscode.trim() || undefined,
           message: inviteMessage.trim() || undefined,
         }),
       });
@@ -275,38 +163,16 @@ export default function AdminTeamPage() {
       } catch {}
 
       if (!res.ok) {
-        // If server returns error, don't leave user blocked! Fall back to client-side generated passcode
-        console.warn('[handleSendInvite warning]: API returned', res.status, data.error || data.message);
-        setGeneratedPasscodeResult(fallbackInvite);
-        setSuccessMessage(`Passcode [${targetPasscode}] generated for ${inviteEmail}! (Passcode ready for user registration)`);
-        
-        setInvitations((prev) => {
-          const updated = [fallbackInvite, ...prev.filter((i) => i.email !== fallbackInvite.email && i.passcode !== fallbackInvite.passcode)];
-          try {
-            localStorage.setItem('codekap_cached_invitations', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-
-        // Clear input form
-        setInviteEmail('');
-        setInviteName('');
-        setInviteMessage('');
-        setCustomPasscode('');
+        setError(data.error || data.message || 'Failed to create invitation.');
         return;
       }
 
-      const savedInvite = data.invitation || fallbackInvite;
-      setGeneratedPasscodeResult(savedInvite);
-      setSuccessMessage(data.message || `Team invitation & passcode generated for ${inviteEmail}!`);
-
-      setInvitations((prev) => {
-        const updated = [savedInvite, ...prev.filter((i) => i.email !== savedInvite.email && i.passcode !== savedInvite.passcode)];
-        try {
-          localStorage.setItem('codekap_cached_invitations', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
+      const savedInvite = data.invitation;
+      if (savedInvite) {
+        setGeneratedPasscodeResult(savedInvite);
+        setInvitations((prev) => [savedInvite, ...prev.filter((i) => i.id !== savedInvite.id)]);
+      }
+      setSuccessMessage(data.message || `Invitation generated and emailed to ${inviteEmail}!`);
 
       // Clear input form
       setInviteEmail('');
@@ -363,14 +229,7 @@ export default function AdminTeamPage() {
     setError('');
     setSuccessMessage('');
 
-    // Immediately remove from UI state and update cache
-    setInvitations((prev) => {
-      const updated = prev.filter((i) => i.id !== invitationId && i.passcode !== invitationId);
-      try {
-        localStorage.setItem('codekap_cached_invitations', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    setInvitations((prev) => prev.filter((i) => i.id !== invitationId));
     setSuccessMessage('Invitation passcode revoked successfully.');
 
     try {
@@ -391,17 +250,10 @@ export default function AdminTeamPage() {
     setSuccessMessage('');
     try {
       const invItem = invitations.find((i) => i.id === invitationId || i.email === email);
-      const headers = await getAuthHeaders();
+      const headers = await getAuthHeaders(true);
       const res = await fetch(`/api/admin/invitations/${encodeURIComponent(invitationId)}/resend`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          email,
-          passcode: invItem?.passcode || 'AGENT-8517',
-          role: invItem?.role || 'DEVELOPER',
-          name: invItem?.name || 'Harshit',
-          message: invItem?.message || '',
-        }),
       });
       let data: any = {};
       try {
@@ -615,19 +467,8 @@ export default function AdminTeamPage() {
                         <td className="py-4 px-4">
                           <div className="flex items-center gap-2">
                             <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono font-bold text-xs tracking-wider">
-                              {inv.passcode}
+                              {inv.passcodeMasked || 'AGENT-••••••'}
                             </span>
-                            <button
-                              onClick={() => copyToClipboard(inv.passcode, inv.id)}
-                              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                              title="Copy Passcode"
-                            >
-                              {copiedCode === inv.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
                           </div>
                         </td>
                         <td className="py-4 px-4 max-w-xs">
@@ -811,19 +652,19 @@ export default function AdminTeamPage() {
                 <div className="space-y-4 py-2">
                   <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2 text-center">
                     <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                    <h3 className="text-sm font-bold">Invite Passcode Generated!</h3>
+                    <h3 className="text-sm font-bold">Invitation Created &amp; Dispatched!</h3>
                     <p className="text-xs text-emerald-700">
-                      Share this passcode with <strong>{generatedPasscodeResult.email}</strong> to let them join with <strong>{generatedPasscodeResult.role}</strong> access.
+                      A secure single-use passcode has been generated and emailed to <strong>{generatedPasscodeResult.email}</strong> for <strong>{generatedPasscodeResult.role}</strong> access.
                     </p>
-                    <div className="p-3 bg-white rounded-xl border border-emerald-300 font-mono font-black text-xl text-slate-900 tracking-wider">
-                      {generatedPasscodeResult.passcode}
+                    <div className="p-3 bg-white rounded-xl border border-emerald-300 font-mono font-black text-base text-slate-900 tracking-wider">
+                      {generatedPasscodeResult.passcodeMasked || 'AGENT-•••••• (Sent via Email)'}
                     </div>
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-700 space-y-1">
-                    <p className="font-bold text-slate-900">Shareable Invite Message:</p>
+                    <p className="font-bold text-slate-900">Registration Link:</p>
                     <p className="text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200 font-mono text-[11px]">
-                      "You've been invited to join Agent AI! Register at http://localhost:3000/signup using Passcode: {generatedPasscodeResult.passcode}"
+                      {`${typeof window !== 'undefined' ? window.location.origin : ''}/signup?email=${encodeURIComponent(generatedPasscodeResult.email)}`}
                     </p>
                   </div>
 
@@ -832,7 +673,7 @@ export default function AdminTeamPage() {
                       type="button"
                       onClick={() => {
                         copyToClipboard(
-                          `You've been invited to join Agent AI! Register at http://localhost:3000/signup using Passcode: ${generatedPasscodeResult.passcode}`,
+                          `${typeof window !== 'undefined' ? window.location.origin : ''}/signup?email=${encodeURIComponent(generatedPasscodeResult.email)}`,
                           'snippet'
                         );
                       }}

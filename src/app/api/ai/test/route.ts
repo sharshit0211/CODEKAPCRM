@@ -1,9 +1,12 @@
+import { canAccessDepartment, isSuperAdmin, requirePermission } from '@/lib/auth/rbac';
 import { NextResponse } from 'next/server';
 import { openAIService } from '@/lib/services/ai/openai.service';
 import { geminiService } from '@/lib/services/ai/gemini.service';
 import { prisma } from '@/lib/prisma';
 
 export async function POST(req: Request) {
+  const auth = await requirePermission(req, (u) => isSuperAdmin(u) || canAccessDepartment(u, 'MARKETING'), 'Forbidden: Marketing or Admin access required.');
+  if (auth.response) return auth.response;
   try {
     const body = await req.json();
     const { provider, prompt } = body;

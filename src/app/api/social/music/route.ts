@@ -1,3 +1,4 @@
+import { requireAuth } from '@/lib/auth/server-auth';
 import { NextResponse } from 'next/server';
 import { COMMERCIAL_MUSIC_LIBRARY } from '@/lib/social/music-service';
 
@@ -8,6 +9,8 @@ export const runtime = 'nodejs';
  * GET /api/social/music?search=xxx
  */
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
   try {
     const { searchParams } = new URL(req.url);
     const query = (searchParams.get('search') || '').toLowerCase().trim();

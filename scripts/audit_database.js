@@ -2,127 +2,145 @@ const path = require('path');
 require('dotenv').config({ path: path.join(process.cwd(), '.env.local') });
 require('dotenv').config({ path: path.join(process.cwd(), '.env') });
 
-const { PrismaClient } = require('@prisma/client');
 const { MongoClient } = require('mongodb');
+const { readSqliteBackup } = require('./sqlite_reader');
 
 const MODELS = [
-  { model: 'User', accessor: 'user' },
-  { model: 'Department', accessor: 'department' },
-  { model: 'Employee', accessor: 'employee' },
-  { model: 'Lead', accessor: 'lead' },
-  { model: 'Client', accessor: 'client' },
-  { model: 'Project', accessor: 'project' },
-  { model: 'Milestone', accessor: 'milestone' },
-  { model: 'Task', accessor: 'task' },
-  { model: 'WorkLog', accessor: 'workLog' },
-  { model: 'SOP', accessor: 'sOP' },
-  { model: 'Quotation', accessor: 'quotation' },
-  { model: 'Invoice', accessor: 'invoice' },
-  { model: 'Vendor', accessor: 'vendor' },
-  { model: 'PurchaseOrder', accessor: 'purchaseOrder' },
-  { model: 'Expense', accessor: 'expense' },
-  { model: 'MarketingContent', accessor: 'marketingContent' },
-  { model: 'Campaign', accessor: 'campaign' },
-  { model: 'Creative', accessor: 'creative' },
-  { model: 'CampaignBrief', accessor: 'campaignBrief' },
-  { model: 'CampaignProposal', accessor: 'campaignProposal' },
-  { model: 'AgentRun', accessor: 'agentRun' },
-  { model: 'AuditLog', accessor: 'auditLog' },
-  { model: 'AISetting', accessor: 'aISetting' },
-  { model: 'ConnectionStatus', accessor: 'connectionStatus' },
-  { model: 'Invitation', accessor: 'invitation' },
-  { model: 'ScreenTimeLog', accessor: 'screenTimeLog' },
-  { model: 'SocialAccount', accessor: 'socialAccount' },
-  { model: 'SocialPost', accessor: 'socialPost' },
-  { model: 'SocialPublishAttempt', accessor: 'socialPublishAttempt' },
-  { model: 'SocialActivityLog', accessor: 'socialActivityLog' },
-  { model: 'SocialClientConfig', accessor: 'socialClientConfig' },
-  { model: 'Conversation', accessor: 'conversation' },
-  { model: 'ConversationMember', accessor: 'conversationMember' },
-  { model: 'Message', accessor: 'message' },
-  { model: 'MessageRead', accessor: 'messageRead' },
-  { model: 'CalendarEvent', accessor: 'calendarEvent' },
+  'User',
+  'Department',
+  'Employee',
+  'Lead',
+  'Client',
+  'Project',
+  'Milestone',
+  'Task',
+  'WorkLog',
+  'SOP',
+  'Quotation',
+  'Invoice',
+  'Vendor',
+  'PurchaseOrder',
+  'Expense',
+  'MarketingContent',
+  'Campaign',
+  'Creative',
+  'CampaignBrief',
+  'CampaignProposal',
+  'AgentRun',
+  'AuditLog',
+  'AISetting',
+  'ConnectionStatus',
+  'Invitation',
+  'ScreenTimeLog',
+  'SocialAccount',
+  'SocialPost',
+  'SocialPublishAttempt',
+  'SocialActivityLog',
+  'SocialClientConfig',
+  'Conversation',
+  'ConversationMember',
+  'Message',
+  'MessageRead',
+  'CalendarEvent',
 ];
 
 async function main() {
-  const prisma = new PrismaClient();
-  const mongoUri = process.env.MONGODB_URI;
+  const mongoUri = process.env.MONGODB_URI || process.env.DATABASE_URL;
+  if (!mongoUri || !mongoUri.startsWith('mongodb')) {
+    console.error('ERROR: MONGODB_URI (or MongoDB DATABASE_URL) is not configured.');
+    process.exit(1);
+  }
 
-  let mongoClient = null;
-  let mongoDb = null;
-
-  if (mongoUri) {
-    try {
-      mongoClient = new MongoClient(mongoUri);
-      await mongoClient.connect();
-      mongoDb = mongoClient.db();
-      console.log(`Connected to MongoDB Atlas database: ${mongoDb.databaseName}\n`);
-    } catch (err) {
-      console.warn(`Could not connect to MongoDB Atlas: ${err.message}\n`);
-    }
+  // 1. Independently read SQLite backup (read-only)
+  const sqlite = readSqliteBackup();
+  if (!sqlite.available) {
+    console.warn(`WARNING: ${sqlite.reason}`);
   } else {
-    console.log('MONGODB_URI is not set. Auditing Prisma datasource only.\n');
+    console.log(`Independent SQLite Backup: ${sqlite.dbPath} (read-only)\n`);
   }
 
-  console.log('Model'.padEnd(24) + 'Prisma'.padEnd(10) + (mongoDb ? 'MongoDB Atlas' : ''));
-  console.log('-'.repeat(48));
+  // 2. Connect directly to MongoDB Atlas
+  const mongoClient = new MongoClient(mongoUri);
+  await mongoClient.connect();
+  const db = mongoClient.db();
+  console.log(`Connected to MongoDB Atlas database: ${db.databaseName}\n`);
 
-  let totalPrisma = 0;
-  let totalMongo = 0;
+  console.log(
+    'Collection'.padEnd(24) +
+      'SQLite'.padEnd(9) +
+      'Atlas'.padEnd(9) +
+      'Missing'.padEnd(9) +
+      'Extra'.padEnd(8) +
+      'DupIDs'
+  );
+  console.log('-'.repeat(68));
 
-  for (const { model, accessor } of MODELS) {
-    let pCount = 0;
-    try {
-      pCount = await prisma[accessor].count();
-    } catch (err) {
-      pCount = -1;
+  let totalSqlite = 0;
+  let totalAtlas = 0;
+  let totalMissing = 0;
+  let totalExtra = 0;
+  let totalDuplicates = 0;
+
+  for (const model of MODELS) {
+    const sqliteRows = sqlite.available ? sqlite.tables[model] || [] : [];
+    const atlasDocs = await db.collection(model).find({}, { projection: { _id: 1 } }).toArray();
+
+    const sqliteIds = sqliteRows.map((r) => String(r.id));
+    const atlasIds = atlasDocs.map((d) => String(d._id));
+
+    const sqliteIdSet = new Set(sqliteIds);
+    const atlasIdSet = new Set(atlasIds);
+
+    const dupCount =
+      (sqliteIds.length - sqliteIdSet.size) + (atlasIds.length - atlasIdSet.size);
+    const missing = sqliteIds.filter((id) => !atlasIdSet.has(id));
+    const extra = atlasIds.filter((id) => !sqliteIdSet.has(id));
+
+    totalSqlite += sqliteRows.length;
+    totalAtlas += atlasDocs.length;
+    totalMissing += missing.length;
+    totalExtra += extra.length;
+    totalDuplicates += dupCount;
+
+    if (sqliteRows.length > 0 || atlasDocs.length > 0) {
+      console.log(
+        model.padEnd(24) +
+          String(sqliteRows.length).padEnd(9) +
+          String(atlasDocs.length).padEnd(9) +
+          String(missing.length).padEnd(9) +
+          String(extra.length).padEnd(8) +
+          String(dupCount)
+      );
     }
-    totalPrisma += Math.max(0, pCount);
-
-    let mCountStr = '';
-    if (mongoDb) {
-      try {
-        const mCount = await mongoDb.collection(model).countDocuments();
-        totalMongo += mCount;
-        mCountStr = String(mCount);
-      } catch {
-        mCountStr = 'err';
-      }
-    }
-
-    if (pCount > 0 || (mongoDb && mCountStr !== '0')) {
-      console.log(model.padEnd(24) + String(pCount).padEnd(10) + mCountStr);
-    }
   }
 
-  console.log('-'.repeat(48));
-  console.log('TOTAL'.padEnd(24) + String(totalPrisma).padEnd(10) + (mongoDb ? String(totalMongo) : ''));
+  console.log('-'.repeat(68));
+  console.log(
+    'TOTAL'.padEnd(24) +
+      String(totalSqlite).padEnd(9) +
+      String(totalAtlas).padEnd(9) +
+      String(totalMissing).padEnd(9) +
+      String(totalExtra).padEnd(8) +
+      String(totalDuplicates)
+  );
 
-  // Key record checks
-  console.log('\nKey Records Check:');
-  try {
-    const inv = await prisma.invoice.findFirst({ where: { invoiceNumber: 'INV0002' } });
-    console.log(inv ? `✓ Prisma Invoice INV0002: ${inv.clientName} (₹${inv.totalAmount})` : '✗ Prisma Invoice INV0002 not found');
-  } catch (e) {
-    console.log('✗ Prisma Invoice check failed:', e.message);
-  }
+  // Key business records preservation check on Atlas
+  console.log('\nKey Business Records Check (MongoDB Atlas):');
+  const atlasInv = await db.collection('Invoice').findOne({ invoiceNumber: 'INV0002' });
+  console.log(
+    atlasInv
+      ? `✓ Atlas Invoice INV0002: ${atlasInv.clientName} (₹${atlasInv.totalAmount})`
+      : '✗ Atlas Invoice INV0002 NOT FOUND'
+  );
 
-  try {
-    const po = await prisma.purchaseOrder.findFirst({ where: { poNumber: 'CK-PO-2025-001' } });
-    console.log(po ? `✓ Prisma PO CK-PO-2025-001: ${po.vendorName} (₹${po.grandTotal})` : '✗ Prisma PO CK-PO-2025-001 not found');
-  } catch (e) {
-    console.log('✗ Prisma PO check failed:', e.message);
-  }
+  const atlasPo = await db.collection('PurchaseOrder').findOne({ poNumber: 'CK-PO-2025-001' });
+  console.log(
+    atlasPo
+      ? `✓ Atlas PO CK-PO-2025-001: ${atlasPo.vendorName} (₹${atlasPo.grandTotal})`
+      : '✗ Atlas PO CK-PO-2025-001 NOT FOUND'
+  );
 
-  if (mongoDb) {
-    const mInv = await mongoDb.collection('Invoice').findOne({ invoiceNumber: 'INV0002' });
-    console.log(mInv ? `✓ Atlas Invoice INV0002: ${mInv.clientName} (₹${mInv.totalAmount})` : '• Atlas Invoice INV0002 not yet migrated');
-    const mPo = await mongoDb.collection('PurchaseOrder').findOne({ poNumber: 'CK-PO-2025-001' });
-    console.log(mPo ? `✓ Atlas PO CK-PO-2025-001: ${mPo.vendorName} (₹${mPo.grandTotal})` : '• Atlas PO CK-PO-2025-001 not yet migrated');
-  }
-
-  await prisma.$disconnect();
-  if (mongoClient) await mongoClient.close();
+  await mongoClient.close();
 }
 
 main().catch((err) => {

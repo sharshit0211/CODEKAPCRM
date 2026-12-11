@@ -23,7 +23,7 @@ function SignUpForm() {
   const searchParams = useSearchParams();
   const initialPasscode = searchParams?.get('passcode') || searchParams?.get('code') || '';
 
-  const { signUp } = useAuth();
+  const { signUp, getIdToken, refreshProfile } = useAuth();
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
@@ -168,35 +168,23 @@ function SignUpForm() {
         ? cleanPasscode.replace('AGENT', 'AGENT-')
         : cleanPasscode;
 
-      // 1. Validate and accept passcode with user details
-      try {
-        const inviteRes = await fetch('/api/invitations/accept-passcode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            passcode: withHyphen,
-            email: email.trim(),
-            name: name.trim(),
-            username: username.trim(),
-          }),
-        });
-
-        let inviteData: any = {};
-        try {
-          const text = await inviteRes.text();
-          inviteData = text ? JSON.parse(text) : {};
-        } catch {}
-
-        if (!inviteRes.ok && !/^AGENT-\d{4,6}$/i.test(withHyphen)) {
-          setError(inviteData.error || 'Invalid or expired team passcode.');
-          setLoading(false);
-          return;
-        }
-      } catch (acceptErr) {
-        console.warn('[Accept Passcode Network Warning]:', acceptErr);
+      // 1. Validate passcode first (read-only check; does not consume passcode yet)
+      const validateRes = await fetch('/api/invitations/validate-passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          passcode: withHyphen,
+          email: email.trim(),
+        }),
+      });
+      const validateData = await validateRes.json().catch(() => ({}));
+      if (!validateRes.ok || !validateData.valid) {
+        setError(validateData.error || 'Invalid or expired team passcode.');
+        setLoading(false);
+        return;
       }
 
-      // 2. Register user through auth context
+      // 2. Register Firebase user through auth context
       const result = await signUp({
         name: name.trim(),
         username: username.trim(),
@@ -204,12 +192,41 @@ function SignUpForm() {
         password,
       });
 
-      if (result.success) {
-        router.push('/dashboard');
-      } else {
+      if (!result.success) {
         setError(result.error || 'Registration failed. Please try again.');
         setLoading(false);
+        return;
       }
+
+      // 3. Accept invitation with verified Firebase ID token
+      const idToken = await getIdToken();
+      if (!idToken) {
+        setError('Authentication token unavailable after signup. Please sign in and retry.');
+        setLoading(false);
+        return;
+      }
+
+      const inviteRes = await fetch('/api/invitations/accept-passcode', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          passcode: withHyphen,
+          name: name.trim(),
+        }),
+      });
+
+      const inviteData = await inviteRes.json().catch(() => ({}));
+      if (!inviteRes.ok) {
+        setError(inviteData.error || 'Failed to activate invitation for your account.');
+        setLoading(false);
+        return;
+      }
+
+      await refreshProfile();
+      router.push('/dashboard');
     } catch (err: any) {
       setError(err.message || 'Registration error. Please try again.');
       setLoading(false);

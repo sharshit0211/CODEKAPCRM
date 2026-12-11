@@ -1,59 +1,81 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+} from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
+    const currentUser = auth.user;
+
+    if (isSuperAdmin(currentUser)) {
+      const logs = await prisma.workLog.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+      return NextResponse.json(logs);
+    }
+
+    if (isDepartmentAdmin(currentUser)) {
+      const users = await prisma.user.findMany({
+        select: { id: true, email: true, department: true },
+      });
+      const deptUsers = users.filter((u) => canAccessDepartment(currentUser, u.department));
+      const deptIds = deptUsers.map((u) => u.id);
+      const deptEmails = deptUsers.map((u) => u.email.toLowerCase());
+
+      const logs = await prisma.workLog.findMany({
+        where: {
+          OR: [
+            { employeeId: { in: deptIds } },
+            { employeeEmail: { in: deptEmails } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      return NextResponse.json(logs);
+    }
+
     const logs = await prisma.workLog.findMany({
+      where: {
+        OR: [
+          { employeeId: currentUser.uid },
+          { employeeEmail: currentUser.email.toLowerCase().trim() },
+        ],
+      },
       orderBy: { createdAt: 'desc' },
     });
-
-    if (logs.length === 0) {
-      return NextResponse.json([
-        {
-          id: 'log_01',
-          employeeName: 'Harshit Singh',
-          employeeEmail: 'harshitsingh19622@gmail.com',
-          projectName: 'Jeevansphere Eye Care Platform',
-          taskTitle: 'Next.js App Router Architecture & Security Guard',
-          date: new Date().toISOString().split('T')[0],
-          workCompleted: 'Implemented serverless SQLite fallback, dynamic route exports, and resolved Prisma 5 client builds.',
-          timeSpentHours: 6.5,
-          proofUrl: 'https://github.com/harshito0/AIMarketing',
-          tomorrowPlan: 'Build Quotation & Invoice GST generator module.',
-        },
-        {
-          id: 'log_02',
-          employeeName: 'Pooja Sharma',
-          employeeEmail: 'pooja@codekap.com',
-          projectName: 'Jeevansphere Ads & Reels',
-          taskTitle: 'Design 3 Visual Storyboards for Delhi Clinic',
-          date: new Date().toISOString().split('T')[0],
-          workCompleted: 'Created 2 MP4 reels and slit lamp optical examination banner ads targeting Delhi NCR.',
-          timeSpentHours: 5.0,
-          tomorrowPlan: 'A/B test CTR and optimize CPC.',
-        },
-      ]);
-    }
 
     return NextResponse.json(logs);
   } catch (error: any) {
     console.error('[WorkLogs GET Error]:', error);
-    return NextResponse.json([]);
+    return NextResponse.json({ error: 'Failed to load work logs.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
+  if (auth.user.role === 'VIEWER') {
+    return forbiddenResponse('Forbidden: Viewers cannot submit work logs.');
+  }
+
   try {
     await ensureSeedData();
     const body = await req.json();
     const {
-      employeeName,
-      employeeEmail,
       projectName,
       taskTitle,
       workCompleted,
@@ -63,29 +85,29 @@ export async function POST(req: Request) {
       tomorrowPlan,
     } = body;
 
-    if (!employeeName || !workCompleted) {
-      return NextResponse.json({ error: 'Employee name and work completed are required.' }, { status: 400 });
+    if (!workCompleted || !String(workCompleted).trim()) {
+      return NextResponse.json({ error: 'Work completed description is required.' }, { status: 400 });
     }
 
     const newLog = await prisma.workLog.create({
       data: {
-        employeeId: `usr_${Date.now()}`,
-        employeeName: employeeName.trim(),
-        employeeEmail: employeeEmail || 'team@codekap.com',
-        projectName: projectName || 'General Operations',
-        taskTitle: taskTitle || 'Assigned Tasks',
+        employeeId: auth.user.uid,
+        employeeName: auth.user.name,
+        employeeEmail: auth.user.email.toLowerCase().trim(),
+        projectName: projectName ? String(projectName).trim() : 'General Operations',
+        taskTitle: taskTitle ? String(taskTitle).trim() : 'Assigned Tasks',
         date: new Date().toISOString().split('T')[0],
-        workCompleted: workCompleted.trim(),
-        timeSpentHours: Number(timeSpentHours) || 0,
-        proofUrl: proofUrl?.trim() || null,
-        blocker: blocker?.trim() || null,
-        tomorrowPlan: tomorrowPlan?.trim() || null,
+        workCompleted: String(workCompleted).trim(),
+        timeSpentHours: Math.max(0, Number(timeSpentHours) || 0),
+        proofUrl: proofUrl ? String(proofUrl).trim() : null,
+        blocker: blocker ? String(blocker).trim() : null,
+        tomorrowPlan: tomorrowPlan ? String(tomorrowPlan).trim() : null,
       },
     });
 
-    return NextResponse.json(newLog);
+    return NextResponse.json(newLog, { status: 201 });
   } catch (error: any) {
     console.error('[WorkLogs POST Error]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create work log.' }, { status: 500 });
   }
 }

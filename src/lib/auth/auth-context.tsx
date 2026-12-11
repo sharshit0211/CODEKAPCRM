@@ -277,49 +277,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch {}
       }
 
-      let fbUser: any = null;
-      const isMockKey =
-        !process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-        process.env.NEXT_PUBLIC_FIREBASE_API_KEY === 'mock_api_key' ||
-        process.env.NEXT_PUBLIC_FIREBASE_API_KEY.includes('mock');
-
-      if (!isMockKey) {
-        // Try creating account in Firebase Auth with 1.2s timeout
-        try {
-          const createAuthPromise = createUserWithEmailAndPassword(clientAuth, data.email, data.password);
-          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200));
-          const cred = await Promise.race([createAuthPromise, timeoutPromise]);
-
-          if (cred && cred.user) {
-            fbUser = cred.user;
-            try {
-              await firebaseUpdateProfile(fbUser, { displayName: data.name });
-            } catch {}
-          }
-        } catch (authErr: any) {
-          console.warn('[signUp Firebase Auth warn]:', authErr);
-
-          if (authErr.code === 'auth/email-already-in-use') {
-            setLoading(false);
-            return { success: false, error: 'An account with this email already exists.' };
-          } else if (authErr.code === 'auth/weak-password') {
-            setLoading(false);
-            return { success: false, error: 'Password must be at least 6 characters long.' };
-          } else if (authErr.code === 'auth/invalid-email') {
-            setLoading(false);
-            return { success: false, error: 'Please provide a valid email address.' };
-          }
-        }
-      }
-
-      if (!fbUser) {
-        fbUser = {
-          uid: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          displayName: data.name,
-          email: data.email,
-          emailVerified: true,
-        };
-      }
+      const cred = await createUserWithEmailAndPassword(clientAuth, data.email, data.password);
+      const fbUser = cred.user;
+      try {
+        await firebaseUpdateProfile(fbUser, { displayName: data.name });
+      } catch {}
 
       const initialAdminEmail = (process.env.NEXT_PUBLIC_INITIAL_ADMIN_EMAIL || 'aman@codekap.com').toLowerCase().trim();
       const isInitialAdmin = emailClean === initialAdminEmail || usernameClean === 'aman';

@@ -1,76 +1,42 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import {
+  canAccessDepartment,
+  forbiddenResponse,
+  isDepartmentAdmin,
+  isSuperAdmin,
+} from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const sops = await prisma.sOP.findMany({
       orderBy: { code: 'asc' },
     });
 
-    if (sops.length === 0) {
-      return NextResponse.json([
-        {
-          id: 'sop_01',
-          code: 'SOP-DEV-01',
-          title: 'Fullstack Web Application Development SOP',
-          department: 'Development',
-          service: 'Custom Web Application',
-          purpose: 'Standardize end-to-end web engineering from requirement SRS to deployment.',
-          instructions: 'Follow standard Next.js + Tailwind + PostgreSQL architecture. Validate responsive layouts, write API tests, and secure role authorizations.',
-          checklistJson: JSON.stringify([
-            '1. Requirement Gathering & SRS Review',
-            '2. UI/UX Wireframing & Design Signoff',
-            '3. Database Schema & Prisma Migration',
-            '4. API Endpoints & Server-Side Security Guard',
-            '5. Frontend Component Assembly & Responsive Layout QA',
-            '6. Client Demo & Feedback Iteration',
-            '7. Production Deployment & Monitoring Setup'
-          ]),
-          requiredProof: 'Live deployment URL + GitHub PR Link + QA Checklist Signoff',
-          expectedDurationHours: 40,
-          responsibleRole: 'EMPLOYEE',
-          version: '1.0',
-          active: true,
-        },
-        {
-          id: 'sop_02',
-          code: 'SOP-MKT-01',
-          title: 'Performance Digital Marketing & Google/Meta Ads SOP',
-          department: 'Digital Marketing',
-          service: 'Performance Marketing',
-          purpose: 'Drive predictable lead generation and brand awareness with measurable ROAS.',
-          instructions: 'Create conversion-focused visual creatives, setup UTM campaign tracking, configure conversion pixels, and monitor daily spend vs CPA.',
-          checklistJson: JSON.stringify([
-            '1. Audience Research & Competitor Benchmark',
-            '2. Creative Visual Direction & Copywriting',
-            '3. Conversion Pixel & Conversion Tracking Setup',
-            '4. Campaign Setup in Ads Manager with Daily Budget',
-            '5. A/B Testing Headings and Creatives',
-            '6. Weekly Performance Optimization & CPA Audit',
-            '7. Monthly Client Performance Report'
-          ]),
-          requiredProof: 'Ads Manager Screenshot + Lead Export Sheet + Monthly ROI Dashboard',
-          expectedDurationHours: 20,
-          responsibleRole: 'EMPLOYEE',
-          version: '1.0',
-          active: true,
-        },
-      ]);
-    }
+    const visibleSops = isSuperAdmin(auth.user)
+      ? sops
+      : sops.filter((s) => canAccessDepartment(auth.user, s.department));
 
-    return NextResponse.json(sops);
+    return NextResponse.json(visibleSops);
   } catch (error: any) {
     console.error('[SOP GET Error]:', error);
-    return NextResponse.json([]);
+    return NextResponse.json({ error: 'Failed to load SOPs.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
     const body = await req.json();
@@ -85,6 +51,13 @@ export async function POST(req: Request) {
       expectedDurationHours = 10,
       responsibleRole = 'EMPLOYEE',
     } = body;
+
+    const allowed =
+      isSuperAdmin(auth.user) ||
+      (isDepartmentAdmin(auth.user) && canAccessDepartment(auth.user, department));
+    if (!allowed) {
+      return forbiddenResponse('Forbidden: Only Super Admin or Department Admin can create SOPs for this department.');
+    }
 
     if (!title || !purpose || !instructions) {
       return NextResponse.json({ error: 'Title, purpose, and instructions are required.' }, { status: 400 });

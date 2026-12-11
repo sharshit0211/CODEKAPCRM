@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed';
+import { requireAuth } from '@/lib/auth/server-auth';
+import { forbiddenResponse, isSuperAdmin } from '@/lib/auth/rbac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -108,25 +110,28 @@ const INITIAL_CALENDAR_EVENTS = [
 ];
 
 export async function GET(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+
   try {
     await ensureSeedData();
-
-    // Ensure initial calendar events exist
-    const count = await prisma.calendarEvent.count();
-    if (count === 0) {
-      await prisma.calendarEvent.createMany({
-        data: INITIAL_CALENDAR_EVENTS,
-      });
-    }
 
     const events = await prisma.calendarEvent.findMany({
       orderBy: { date: 'asc' },
     });
 
-    // Also pull Task and Milestone deadlines if available
+    // Pull Task deadlines scoped to caller unless Super Admin
     try {
+      const taskWhere: any = { dueDate: { not: null } };
+      if (!isSuperAdmin(auth.user)) {
+        taskWhere.OR = [
+          { assignedToId: auth.user.uid },
+          { assignedToEmail: auth.user.email.toLowerCase().trim() },
+        ];
+      }
+
       const tasks = await prisma.task.findMany({
-        where: { dueDate: { not: null } },
+        where: taskWhere,
         take: 20,
       });
 
@@ -158,11 +163,17 @@ export async function GET(req: Request) {
     }
   } catch (error: any) {
     console.error('[Calendar GET Error]:', error);
-    return NextResponse.json(INITIAL_CALENDAR_EVENTS);
+    return NextResponse.json({ error: 'Failed to load calendar events.' }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req);
+  if (auth.response) return auth.response;
+  if (auth.user.role === 'VIEWER') {
+    return forbiddenResponse('Forbidden: Viewers cannot create calendar events.');
+  }
+
   try {
     await ensureSeedData();
     const body = await req.json();
