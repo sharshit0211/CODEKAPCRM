@@ -131,6 +131,11 @@ export default function AdminTeamPage() {
   };
 
   useEffect(() => {
+    if (!authUser) {
+      setLoading(false);
+      setError('Active Firebase session required. Please sign out and sign in with your verified email & password.');
+      return;
+    }
     fetchData();
   }, [profile, authUser]);
 
