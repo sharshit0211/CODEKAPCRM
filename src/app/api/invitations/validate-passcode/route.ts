@@ -63,13 +63,9 @@ export async function POST(req: Request) {
       ? rawClean.replace('AGENT', 'AGENT-')
       : rawClean;
 
-    // 1. Look up passcode in SQLite database
+    // 1. Look up passcode in database
     let invite: any = null;
     try {
-      try {
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Invitation" ADD COLUMN "department" TEXT DEFAULT 'Development';`);
-      } catch {}
-
       invite = await prisma.invitation.findFirst({
         where: {
           OR: [

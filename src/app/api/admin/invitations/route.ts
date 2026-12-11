@@ -57,12 +57,8 @@ export async function GET(req: Request) {
 
     let invitations: any[] = [];
 
-    // 1. Try Prisma SQLite
+    // 1. Query invitations from database
     try {
-      try {
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Invitation" ADD COLUMN "department" TEXT DEFAULT 'Development';`);
-      } catch {}
-
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           invitations = await prisma.invitation.findMany({
@@ -184,12 +180,8 @@ export async function POST(req: Request) {
       createdAt: nowIso,
     };
 
-    // Save invitation to SQLite database with error tolerance
+    // Save invitation to database with error tolerance
     try {
-      try {
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Invitation" ADD COLUMN "department" TEXT DEFAULT 'Development';`);
-      } catch {}
-
       // Revoke any previous pending invitations for this email
       await prisma.invitation.updateMany({
         where: { email: targetEmail, status: 'PENDING' },

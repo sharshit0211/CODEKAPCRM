@@ -7,17 +7,21 @@
     "build": "prisma generate && next build",
     "postinstall": "prisma generate",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "audit:database": "node scripts/audit_database.js",
+    "migrate:sqlite-to-mongodb": "node scripts/migrate_sqlite_to_mongodb.js"
   },
   "dependencies": {
     "@google/genai": "^2.18.0",
     "@prisma/client": "^5.22.0",
     "@types/nodemailer": "^8.0.1",
+    "dotenv": "^18.0.10",
     "firebase": "^12.18.0",
     "firebase-admin": "^14.3.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.34.0",
+    "mongodb": "^7.10.0",
     "next": "16.3.2",
     "nodemailer": "^9.0.5",
     "openai": "^7.5.0",

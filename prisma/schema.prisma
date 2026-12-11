@@ -1,5 +1,5 @@
 datasource db {
-  provider = "sqlite"
+  provider = "mongodb"
   url      = env("DATABASE_URL")
 }
 
@@ -8,7 +8,7 @@ generator client {
 }
 
 model User {
-  id         String   @id @default(cuid())
+  id         String   @id @default(cuid()) @map("_id")
   name       String
   email      String   @unique
   role       String   @default("TEAM")
@@ -22,7 +22,7 @@ model User {
 }
 
 model Department {
-  id          String   @id @default(cuid())
+  id          String   @id @default(cuid()) @map("_id")
   name        String   @unique
   headId      String?
   headName    String?
@@ -33,7 +33,7 @@ model Department {
 }
 
 model Employee {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   employeeId    String   @unique
   name          String
   email         String   @unique
@@ -52,7 +52,7 @@ model Employee {
 }
 
 model Lead {
-  id                String    @id @default(cuid())
+  id                String    @id @default(cuid()) @map("_id")
   leadCode          String    @unique
   contactName       String
   company           String
@@ -73,7 +73,7 @@ model Lead {
 }
 
 model Client {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   name          String
   businessName  String
   website       String
@@ -104,7 +104,7 @@ model Client {
 }
 
 model Project {
-  id              String      @id @default(cuid())
+  id              String      @id @default(cuid()) @map("_id")
   projectCode     String      @unique
   name            String
   clientId        String
@@ -133,7 +133,7 @@ model Project {
 }
 
 model Milestone {
-  id          String    @id @default(cuid())
+  id          String    @id @default(cuid()) @map("_id")
   projectId   String
   project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   title       String
@@ -147,7 +147,7 @@ model Milestone {
 }
 
 model Task {
-  id              String   @id @default(cuid())
+  id              String   @id @default(cuid()) @map("_id")
   title           String
   description     String
   priority        String   @default("MEDIUM") // URGENT, HIGH, MEDIUM, LOW
@@ -173,7 +173,7 @@ model Task {
 }
 
 model WorkLog {
-  id              String   @id @default(cuid())
+  id              String   @id @default(cuid()) @map("_id")
   employeeId      String
   employeeName    String
   employeeEmail   String
@@ -192,7 +192,7 @@ model WorkLog {
 }
 
 model SOP {
-  id                    String   @id @default(cuid())
+  id                    String   @id @default(cuid()) @map("_id")
   code                  String   @unique
   title                 String
   department            String
@@ -210,7 +210,7 @@ model SOP {
 }
 
 model Quotation {
-  id                  String   @id @default(cuid())
+  id                  String   @id @default(cuid()) @map("_id")
   quotationNumber     String   @unique
   prefix              String?  @default("Q")
   suffix              String?  @default("")
@@ -246,7 +246,7 @@ model Quotation {
 }
 
 model Invoice {
-  id                    String   @id @default(cuid())
+  id                    String   @id @default(cuid()) @map("_id")
   invoiceNumber         String   @unique
   quotationId           String?
   date                  String
@@ -294,7 +294,7 @@ model Invoice {
 }
 
 model Vendor {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   name          String
   contactPerson String?
   email         String?
@@ -312,7 +312,7 @@ model Vendor {
 }
 
 model PurchaseOrder {
-  id                   String   @id @default(cuid())
+  id                   String   @id @default(cuid()) @map("_id")
   poNumber             String   @unique
   orderDate            String
   expectedDeliveryDate String?
@@ -358,7 +358,7 @@ model PurchaseOrder {
 }
 
 model Expense {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   date          String
   category      String   // SOFTWARE, ADVERTISING, HOSTING, OFFICE, TRAVEL, VENDOR, OTHER
   vendor        String
@@ -377,7 +377,7 @@ model Expense {
 }
 
 model MarketingContent {
-  id          String   @id @default(cuid())
+  id          String   @id @default(cuid()) @map("_id")
   clientId    String
   clientName  String
   campaignId  String?
@@ -394,7 +394,7 @@ model MarketingContent {
 }
 
 model Campaign {
-  id                  String         @id @default(cuid())
+  id                  String         @id @default(cuid()) @map("_id")
   name                String
   clientId            String
   client              Client         @relation(fields: [clientId], references: [id])
@@ -430,7 +430,7 @@ model Campaign {
 }
 
 model Creative {
-  id           String    @id @default(cuid())
+  id           String    @id @default(cuid()) @map("_id")
   campaignId   String?
   campaign     Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   title        String
@@ -448,7 +448,7 @@ model Creative {
 }
 
 model CampaignBrief {
-  id                 String   @id @default(cuid())
+  id                 String   @id @default(cuid()) @map("_id")
   campaignId         String   @unique
   campaign           Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   productService     String
@@ -466,7 +466,7 @@ model CampaignBrief {
 }
 
 model CampaignProposal {
-  id                   String   @id @default(cuid())
+  id                   String   @id @default(cuid()) @map("_id")
   campaignId           String   @unique
   campaign             Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   clientId             String
@@ -484,7 +484,7 @@ model CampaignProposal {
 }
 
 model AgentRun {
-  id          String    @id @default(cuid())
+  id          String    @id @default(cuid()) @map("_id")
   campaignId  String
   campaign    Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   agentName   String
@@ -496,7 +496,7 @@ model AgentRun {
 }
 
 model AuditLog {
-  id           String    @id @default(cuid())
+  id           String    @id @default(cuid()) @map("_id")
   timestamp    DateTime  @default(now())
   userId       String?
   user         User?     @relation(fields: [userId], references: [id])
@@ -512,7 +512,7 @@ model AuditLog {
 }
 
 model AISetting {
-  id                 String  @id @default("default")
+  id                 String  @id @default("default") @map("_id")
   strategyProvider   String  @default("OpenAI")
   researchProvider   String  @default("Gemini")
   copyProvider       String  @default("OpenAI")
@@ -523,7 +523,7 @@ model AISetting {
 }
 
 model ConnectionStatus {
-  id                   String  @id @default("default")
+  id                   String  @id @default("default") @map("_id")
   openAiConnected      Boolean @default(true)
   geminiConnected      Boolean @default(true)
   googleAdsConnected   Boolean @default(true)
@@ -532,7 +532,7 @@ model ConnectionStatus {
 }
 
 model Invitation {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   email         String
   name          String?
   role          String   @default("TEAM_MEMBER")
@@ -549,7 +549,7 @@ model Invitation {
 }
 
 model ScreenTimeLog {
-  id            String   @id @default(cuid())
+  id            String   @id @default(cuid()) @map("_id")
   userId        String
   userName      String
   userEmail     String
@@ -568,7 +568,7 @@ model ScreenTimeLog {
 }
 
 model SocialAccount {
-  id                String    @id @default(cuid())
+  id                String    @id @default(cuid()) @map("_id")
   clientId          String
   client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
   platform          String    // INSTAGRAM, FACEBOOK
@@ -592,7 +592,7 @@ model SocialAccount {
 }
 
 model SocialPost {
-  id              String                 @id @default(cuid())
+  id              String                 @id @default(cuid()) @map("_id")
   clientId        String
   client          Client                 @relation(fields: [clientId], references: [id], onDelete: Cascade)
   createdById     String
@@ -620,7 +620,7 @@ model SocialPost {
 }
 
 model SocialPublishAttempt {
-  id             String      @id @default(cuid())
+  id             String      @id @default(cuid()) @map("_id")
   postId         String
   post           SocialPost  @relation(fields: [postId], references: [id], onDelete: Cascade)
   platform       String      // INSTAGRAM, FACEBOOK
@@ -634,7 +634,7 @@ model SocialPublishAttempt {
 }
 
 model SocialActivityLog {
-  id        String   @id @default(cuid())
+  id        String   @id @default(cuid()) @map("_id")
   clientId  String
   client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
   postId    String?
@@ -647,7 +647,7 @@ model SocialActivityLog {
 }
 
 model SocialClientConfig {
-  id                  String   @id @default(cuid())
+  id                  String   @id @default(cuid()) @map("_id")
   clientId            String   @unique
   client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
   defaultLocation     String   @default("Aura Vital Star, Brampton")
@@ -660,7 +660,7 @@ model SocialClientConfig {
 }
 
 model Conversation {
-  id            String               @id @default(cuid())
+  id            String               @id @default(cuid()) @map("_id")
   clientId      String?
   client        Client?              @relation(fields: [clientId], references: [id], onDelete: Cascade)
   clientName    String?
@@ -679,7 +679,7 @@ model Conversation {
 }
 
 model ConversationMember {
-  id             String       @id @default(cuid())
+  id             String       @id @default(cuid()) @map("_id")
   conversationId String
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   userId         String
@@ -693,7 +693,7 @@ model ConversationMember {
 }
 
 model Message {
-  id             String        @id @default(cuid())
+  id             String        @id @default(cuid()) @map("_id")
   conversationId String
   conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   senderId       String
@@ -714,7 +714,7 @@ model Message {
 }
 
 model MessageRead {
-  id        String   @id @default(cuid())
+  id        String   @id @default(cuid()) @map("_id")
   messageId String
   message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
   userId    String
@@ -724,7 +724,7 @@ model MessageRead {
 }
 
 model CalendarEvent {
-  id          String   @id @default(cuid())
+  id          String   @id @default(cuid()) @map("_id")
   title       String
   date        String
   time        String?  @default("10:00 AM")

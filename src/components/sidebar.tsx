@@ -180,7 +180,7 @@ export function Sidebar() {
       icon: Settings,
       departments: ['MANAGEMENT'],
       items: [
-        { name: 'Live Database Hub', href: '/database', icon: Database, badge: 'SQLite' },
+        { name: 'Live Database Hub', href: '/database', icon: Database, badge: 'MongoDB' },
         { name: 'Platform Settings', href: '/settings', icon: Settings },
       ],
     },
